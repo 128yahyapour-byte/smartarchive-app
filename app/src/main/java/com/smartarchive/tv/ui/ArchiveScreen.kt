@@ -1,0 +1,653 @@
+package com.smartarchive.tv.ui
+
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.util.Size
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import com.smartarchive.tv.data.ArchiveCollection
+import com.smartarchive.tv.data.ArchiveCounts
+import com.smartarchive.tv.data.MediaEntry
+import com.smartarchive.tv.data.MediaPage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val Ink = Color(0xFF0D1920)
+private val Panel = Color(0xFF14262F)
+private val Raised = Color(0xFF1B333D)
+private val Mint = Color(0xFF68D8C5)
+private val Gold = Color(0xFFF1B66A)
+private val Paper = Color(0xFFE7F0ED)
+private val Muted = Color(0xFFA5B8B8)
+
+@Composable
+fun SmartArchiveTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = Mint,
+            onPrimary = Ink,
+            secondary = Gold,
+            onSecondary = Ink,
+            background = Ink,
+            onBackground = Paper,
+            surface = Panel,
+            onSurface = Paper,
+            surfaceVariant = Raised,
+            onSurfaceVariant = Muted
+        )
+    ) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            content()
+        }
+    }
+}
+
+@Composable
+fun ArchiveScreen(
+    state: ArchiveUiState,
+    canReadMedia: Boolean,
+    onRequestMediaPermission: () -> Unit,
+    onChooseFolder: () -> Unit,
+    onStartIndexing: () -> Unit,
+    onCreateCollection: (String) -> Unit,
+    onAddToCollection: (Long, String) -> Unit,
+    onLoadMoreMedia: suspend () -> Unit,
+    loadCollection: suspend (Long, Int) -> MediaPage
+) {
+    var showCollections by remember { mutableStateOf(false) }
+    var currentCollection by remember { mutableStateOf<ArchiveCollection?>(null) }
+    var collectionMedia by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
+    var collectionHasMore by remember { mutableStateOf(false) }
+    var selectedMedia by remember { mutableStateOf<MediaEntry?>(null) }
+    var showCreateCollection by remember { mutableStateOf(false) }
+    var collectionTarget by remember { mutableStateOf<MediaEntry?>(null) }
+    val firstActionFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        delay(250)
+        runCatching { firstActionFocus.requestFocus() }
+    }
+    LaunchedEffect(currentCollection?.id) {
+        val collectionId = currentCollection?.id
+        if (collectionId == null) {
+            collectionMedia = emptyList()
+            collectionHasMore = false
+        } else {
+            val page = loadCollection(collectionId, 0)
+            collectionMedia = page.entries
+            collectionHasMore = page.hasMore
+        }
+    }
+    BackHandler(enabled = currentCollection != null && selectedMedia == null) {
+        currentCollection = null
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = Ink) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 42.dp, vertical = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("آرشیو عکس و ویدیو", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Paper)
+                    Text(
+                        text = when {
+                            state.counts.pendingAnalysis > 0 -> "در حال آماده‌سازی آرشیو · ${state.counts.pendingAnalysis} فایل در صف تحلیل"
+                            state.counts.pendingScan > 0 -> "در حال فهرست‌سازی رسانه‌ها"
+                            else -> "محلی و خصوصی · فایل‌های اصلی بدون تغییر می‌مانند"
+                        },
+                        color = Muted,
+                        fontSize = 16.sp
+                    )
+                }
+                Text("${state.counts.media} فایل", color = Mint, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = onChooseFolder,
+                    modifier = Modifier.focusRequester(firstActionFocus),
+                    colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink)
+                ) {
+                    Text("افزودن پوشه یا USB")
+                }
+                OutlinedButton(onClick = onRequestMediaPermission) {
+                    Text(if (canReadMedia) "دسترسی به رسانه‌ها" else "اجازهٔ عکس و ویدیو")
+                }
+                OutlinedButton(onClick = onStartIndexing) {
+                    Text("شروع / ادامهٔ آرشیو")
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                Text("صف تحلیل: ${state.counts.pendingAnalysis}", color = Muted, fontSize = 15.sp)
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionButton("گالری", selected = !showCollections, onClick = {
+                    showCollections = false
+                    currentCollection = null
+                })
+                SectionButton("مجموعه‌ها", selected = showCollections, onClick = {
+                    showCollections = true
+                    currentCollection = null
+                })
+                if (showCollections && currentCollection == null) {
+                    Button(onClick = { showCreateCollection = true }) { Text("مجموعهٔ جدید") }
+                }
+                if (currentCollection != null) {
+                    OutlinedButton(onClick = { currentCollection = null }) { Text("بازگشت به مجموعه‌ها") }
+                    Text(currentCollection?.name.orEmpty(), color = Paper, fontSize = 20.sp, modifier = Modifier.align(Alignment.CenterVertically))
+                }
+            }
+
+            if (state.media.isEmpty()) {
+                EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
+            } else if (showCollections && currentCollection == null) {
+                CollectionsView(
+                    collections = state.collections,
+                    onSelect = { collection -> currentCollection = collection }
+                )
+            } else {
+                val media = if (currentCollection != null) collectionMedia else state.media
+                if (media.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("این مجموعه هنوز عکسی ندارد", color = Muted, fontSize = 22.sp)
+                    }
+                } else {
+                    val collectionId = currentCollection?.id
+                    MediaTimeline(
+                        media = media,
+                        hasMore = if (collectionId == null) state.mediaHasMore else collectionHasMore,
+                        listKey = collectionId,
+                        onLoadMore = {
+                            if (collectionId == null) {
+                                onLoadMoreMedia()
+                            } else {
+                                val page = loadCollection(collectionId, collectionMedia.size)
+                                collectionMedia = collectionMedia + page.entries
+                                collectionHasMore = page.hasMore
+                            }
+                        },
+                        onOpen = { selectedMedia = it }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showCreateCollection) {
+        CreateCollectionDialog(
+            onDismiss = { showCreateCollection = false },
+            onCreate = { name ->
+                onCreateCollection(name)
+                showCreateCollection = false
+            }
+        )
+    }
+
+    selectedMedia?.let { entry ->
+        MediaDetailDialog(
+            entry = entry,
+            collections = state.collections,
+            onDismiss = { selectedMedia = null },
+            onAddToCollection = { collectionTarget = entry }
+        )
+    }
+
+    collectionTarget?.let { entry ->
+        AddToCollectionDialog(
+            collections = state.collections,
+            onDismiss = { collectionTarget = null },
+            onSelect = { id ->
+                onAddToCollection(id, entry.uri)
+                collectionTarget = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun SectionButton(label: String, selected: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (selected) Raised else Panel,
+            contentColor = if (selected) Mint else Paper
+        )
+    ) {
+        Text(label)
+    }
+}
+
+@Composable
+private fun EmptyArchive(canReadMedia: Boolean, counts: ArchiveCounts) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("آرشیو هنوز خالی است", fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = Paper)
+            Text(
+                text = if (canReadMedia || counts.pendingScan > 0) {
+                    "پوشه‌ای انتخاب کن یا فهرست‌سازی را شروع کن؛ تحلیل در پس‌زمینه ادامه پیدا می‌کند."
+                } else {
+                    "برای دیدن رسانه‌های دستگاه، اجازه بده یا پوشهٔ عکس‌های روی USB را انتخاب کن."
+                },
+                color = Muted,
+                fontSize = 18.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun CollectionsView(
+    collections: List<ArchiveCollection>,
+    onSelect: (ArchiveCollection) -> Unit
+) {
+    if (collections.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("برای ساخت مجموعه، «مجموعهٔ جدید» را انتخاب کن.", color = Muted, fontSize = 22.sp)
+        }
+        return
+    }
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(4),
+        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        items(collections, key = { it.id }) { collection ->
+            FocusCard(onClick = { onSelect(collection) }, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(collection.name, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${collection.itemCount} فایل", color = Muted, fontSize = 17.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaTimeline(
+    media: List<MediaEntry>,
+    hasMore: Boolean,
+    listKey: Long?,
+    onLoadMore: suspend () -> Unit,
+    onOpen: (MediaEntry) -> Unit
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(listKey) { listState.scrollToItem(0) }
+    LaunchedEffect(listState, media.size, hasMore, listKey) {
+        if (!hasMore) return@LaunchedEffect
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to layout.totalItemsCount
+        }.filter { (lastVisible, totalItems) ->
+            totalItems > 0 && lastVisible >= totalItems - 4
+        }.collect { onLoadMore() }
+    }
+    val dateFormat = remember { SimpleDateFormat("MMMM yyyy", Locale.forLanguageTag("fa-IR")) }
+    val groups = remember(media) {
+        media.groupBy { entry ->
+            if (entry.dateTaken > 0) dateFormat.format(Date(entry.dateTaken)) else "تاریخ نامشخص"
+        }.entries.toList()
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        groups.forEachIndexed { groupIndex, (month, entries) ->
+            item(key = "month-$groupIndex-$month") {
+                Text(
+                    text = month,
+                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                    color = Gold,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            items(entries.chunked(5), key = { row -> "row-${row.firstOrNull()?.uri.orEmpty()}" }) { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    row.forEach { entry ->
+                        MediaCard(entry = entry, onClick = { onOpen(entry) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaCard(entry: MediaEntry, onClick: () -> Unit) {
+    FocusCard(onClick = onClick, modifier = Modifier.width(188.dp).height(154.dp)) {
+        Column {
+            Box(modifier = Modifier.fillMaxWidth().height(112.dp)) {
+                MediaThumbnail(entry = entry, targetSize = 420, modifier = Modifier.fillMaxSize())
+                if (entry.isVideo) {
+                    Surface(
+                        color = Ink.copy(alpha = 0.82f),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp)
+                    ) {
+                        Text(
+                            text = if (entry.durationMs > 0) "ویدیو · ${formatDuration(entry.durationMs)}" else "ویدیو",
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            color = Paper,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+            Text(
+                text = entry.name,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                color = Paper,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun FocusCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    Card(
+        onClick = onClick,
+        modifier = modifier.onFocusChanged { focused = it.isFocused },
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Panel),
+        border = if (focused) BorderStroke(3.dp, Mint) else BorderStroke(1.dp, Color(0xFF29434D)),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (focused) 7.dp else 1.dp)
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun MediaThumbnail(entry: MediaEntry, targetSize: Int, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(initialValue = null, entry.uri, targetSize) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.loadThumbnail(
+                    Uri.parse(entry.uri),
+                    Size(targetSize, targetSize),
+                    null
+                )
+            }.getOrNull()
+        }
+    }
+
+    Box(
+        modifier = modifier.background(Raised),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap!!.asImageBitmap(),
+                contentDescription = entry.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(if (entry.isVideo) "ویدیو" else "عکس", color = Muted, fontSize = 16.sp)
+        }
+    }
+}
+
+@Composable
+private fun CreateCollectionDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("مجموعهٔ تازه") },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("نام مجموعه") },
+                singleLine = true
+            )
+        },
+        confirmButton = { TextButton(onClick = { onCreate(name) }, enabled = name.isNotBlank()) { Text("ساختن") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("لغو") } },
+        containerColor = Panel,
+        titleContentColor = Paper,
+        textContentColor = Paper
+    )
+}
+
+@Composable
+private fun AddToCollectionDialog(
+    collections: List<ArchiveCollection>,
+    onDismiss: () -> Unit,
+    onSelect: (Long) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("افزودن به مجموعه") },
+        text = {
+            if (collections.isEmpty()) {
+                Text("هنوز مجموعه‌ای ساخته نشده است.")
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(collections, key = { it.id }) { collection ->
+                        OutlinedButton(onClick = { onSelect(collection.id) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(collection.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("بستن") } },
+        containerColor = Panel,
+        titleContentColor = Paper,
+        textContentColor = Paper
+    )
+}
+
+@Composable
+private fun MediaDetailDialog(
+    entry: MediaEntry,
+    collections: List<ArchiveCollection>,
+    onDismiss: () -> Unit,
+    onAddToCollection: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.92f),
+            color = Ink,
+            shape = RoundedCornerShape(20.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(entry.name, color = Paper, fontSize = 23.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onDismiss) { Text("بستن") }
+                }
+                Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                        if (entry.isVideo) {
+                            VideoPlayer(uri = entry.uri)
+                        } else {
+                            MediaThumbnail(entry = entry, targetSize = 1440, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)))
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.width(300.dp).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("جزئیات", color = Gold, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                        DetailLine("تاریخ", formatDate(entry.dateTaken))
+                        DetailLine("نوع", if (entry.isVideo) "ویدیو" else "عکس")
+                        DetailLine("اندازه", formatBytes(entry.sizeBytes))
+                        if (entry.width > 0 && entry.height > 0) DetailLine("ابعاد", "${entry.width} × ${entry.height}")
+                        if (entry.durationMs > 0) DetailLine("مدت", formatDuration(entry.durationMs))
+                        if (!entry.analyzed) {
+                            Text("تحلیل در صف پس‌زمینه است", color = Muted, fontSize = 15.sp)
+                        } else if (entry.analysisError.isNotBlank()) {
+                            Text("تحلیل این فایل انجام نشد", color = Gold, fontSize = 15.sp)
+                        } else {
+                            DetailLine("چهره‌ها", entry.faceCount.coerceAtLeast(0).toString())
+                            if (entry.labels.isNotEmpty()) {
+                                Text("برچسب‌های تصویری", color = Gold, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                                Text(entry.labels.joinToString("، "), color = Paper, fontSize = 15.sp)
+                            }
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        Button(onClick = onAddToCollection, enabled = collections.isNotEmpty()) {
+                            Text(if (collections.isEmpty()) "اول مجموعه بساز" else "افزودن به مجموعه")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailLine(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, color = Muted, fontSize = 14.sp)
+        Text(value, color = Paper, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun VideoPlayer(uri: String) {
+    val context = LocalContext.current
+    val player = remember(uri) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.parse(uri)))
+            prepare()
+            playWhenReady = false
+        }
+    }
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { viewContext ->
+            PlayerView(viewContext).apply {
+                useController = true
+                this.player = player
+                isFocusable = true
+                isFocusableInTouchMode = true
+            }
+        },
+        update = { it.player = player }
+    )
+}
+
+private fun formatDate(time: Long): String = if (time <= 0L) "نامشخص" else
+    SimpleDateFormat("yyyy/MM/dd · HH:mm", Locale.forLanguageTag("fa-IR")).format(Date(time))
+
+private fun formatDuration(durationMs: Long): String {
+    val totalSeconds = durationMs / 1000
+    return "%d:%02d".format(Locale.ROOT, totalSeconds / 60, totalSeconds % 60)
+}
+
+private fun formatBytes(size: Long): String = when {
+    size >= 1_000_000_000L -> "%.1f گیگابایت".format(Locale.ROOT, size / 1_000_000_000.0)
+    size >= 1_000_000L -> "%.1f مگابایت".format(Locale.ROOT, size / 1_000_000.0)
+    size >= 1_000L -> "%.0f کیلوبایت".format(Locale.ROOT, size / 1_000.0)
+    else -> "$size بایت"
+}
