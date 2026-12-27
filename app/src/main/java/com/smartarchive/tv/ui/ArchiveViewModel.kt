@@ -17,6 +17,9 @@ import com.smartarchive.tv.data.PersonFacesPage
 import com.smartarchive.tv.data.SearchCriteria
 import com.smartarchive.tv.data.SearchMediaResult
 import com.smartarchive.tv.data.SearchOptions
+import com.smartarchive.tv.data.VideoScenePage
+import com.smartarchive.tv.data.VideoSceneProgress
+import com.smartarchive.tv.data.VideoSceneVideosPage
 import com.smartarchive.tv.processing.ArchiveScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +41,7 @@ data class ArchiveUiState(
     val searchResults: List<SearchMediaResult> = emptyList(),
     val searchHasMore: Boolean = false,
     val searchLoading: Boolean = false,
+    val videoSceneProgress: VideoSceneProgress = VideoSceneProgress(),
     val counts: ArchiveCounts = ArchiveCounts(0, 0, 0),
     val message: String = ""
 )
@@ -56,6 +60,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             val currentPeopleCount = if (resetMedia) 0 else _state.value.people.size
             val peoplePage = database.peoplePage(limit = currentPeopleCount.coerceAtLeast(PEOPLE_PAGE_SIZE))
             val searchOptions = database.searchOptions()
+            val videoSceneProgress = database.videoSceneProgress()
             val counts = database.counts()
             _state.value = _state.value.copy(
                 media = page.entries,
@@ -64,6 +69,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 people = peoplePage.people,
                 peopleHasMore = peoplePage.hasMore,
                 searchOptions = searchOptions,
+                videoSceneProgress = videoSceneProgress,
                 counts = counts
             )
         }
@@ -214,6 +220,22 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     suspend fun mediaInCollection(collectionId: Long, offset: Int): MediaPage = withContext(Dispatchers.IO) {
         database.mediaInCollectionPage(collectionId, offset)
+    }
+
+    suspend fun videoSceneVideos(offset: Int): VideoSceneVideosPage = withContext(Dispatchers.IO) {
+        database.videoSceneVideosPage(offset)
+    }
+
+    suspend fun videoScenes(videoUri: String, offset: Int): VideoScenePage = withContext(Dispatchers.IO) {
+        database.videoScenesPage(videoUri, offset)
+    }
+
+    fun setVideoSceneProcessingPaused(paused: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.setVideoSceneProcessingPaused(paused)
+            if (!paused) ArchiveScheduler.enqueueNextBatch(getApplication(), analysisStep = true)
+            refresh()
+        }
     }
 
     companion object {

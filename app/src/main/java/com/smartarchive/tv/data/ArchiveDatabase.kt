@@ -10,7 +10,7 @@ import java.util.Date
 import java.util.GregorianCalendar
 import java.util.Locale
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 3) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 4) {
     private data class ExistingFace(
         val id: Long,
         val left: Float,
@@ -93,6 +93,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 done INTEGER NOT NULL DEFAULT 0
             )""".trimIndent()
         )
+        createVideoSceneTables(db)
         db.execSQL("PRAGMA foreign_keys=ON")
     }
 
@@ -102,12 +103,46 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             createPeopleTables(db)
         }
         if (oldVersion < 3) createSearchIndexes(db)
+        if (oldVersion < 4) createVideoSceneTables(db)
     }
 
     private fun createSearchIndexes(db: SQLiteDatabase) {
         db.execSQL("CREATE INDEX IF NOT EXISTS tags_label_idx ON tags(label, media_uri)")
         db.execSQL("CREATE INDEX IF NOT EXISTS people_name_idx ON people(name)")
         db.execSQL("CREATE INDEX IF NOT EXISTS media_type_date_idx ON media(mime_type, date_taken DESC)")
+    }
+
+    private fun createVideoSceneTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS video_scene_state (
+                media_uri TEXT PRIMARY KEY NOT NULL,
+                next_sample_ms INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                last_scene_ms INTEGER NOT NULL DEFAULT -1,
+                previous_signature BLOB,
+                complete INTEGER NOT NULL DEFAULT 0,
+                error TEXT NOT NULL DEFAULT '',
+                FOREIGN KEY(media_uri) REFERENCES media(uri) ON DELETE CASCADE
+            )""".trimIndent()
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS video_scenes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                media_uri TEXT NOT NULL,
+                timestamp_ms INTEGER NOT NULL,
+                thumbnail_path TEXT NOT NULL,
+                UNIQUE(media_uri, timestamp_ms),
+                FOREIGN KEY(media_uri) REFERENCES media(uri) ON DELETE CASCADE
+            )""".trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS video_scenes_media_time_idx ON video_scenes(media_uri, timestamp_ms)")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS archive_settings (
+                setting_key TEXT PRIMARY KEY NOT NULL,
+                int_value INTEGER NOT NULL DEFAULT 0
+            )""".trimIndent()
+        )
+        db.execSQL("INSERT OR IGNORE INTO archive_settings(setting_key, int_value) VALUES('video_scenes_paused', 0)")
     }
 
     private fun createPeopleTables(db: SQLiteDatabase) {
@@ -853,7 +888,185 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
 
     fun hasPendingWork(): Boolean {
         val counts = counts()
-        return counts.pendingAnalysis > 0 || counts.pendingScan > 0
+        val pendingScenes = !isVideoSceneProcessingPaused() && scalar(
+            """SELECT COUNT(*) FROM media m LEFT JOIN video_scene_state s ON s.media_uri=m.uri
+                WHERE m.mime_type LIKE 'video/%' AND COALESCE(s.complete, 0)=0"""
+        ) > 0
+        return counts.pendingAnalysis > 0 || counts.pendingScan > 0 || pendingScenes
+    }
+
+    fun setVideoSceneProcessingPaused(paused: Boolean) {
+        writableDatabase.insertWithOnConflict(
+            "archive_settings",
+            null,
+            ContentValues().apply {
+                put("setting_key", "video_scenes_paused")
+                put("int_value", if (paused) 1 else 0)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun isVideoSceneProcessingPaused(): Boolean = readableDatabase.rawQuery(
+        "SELECT int_value FROM archive_settings WHERE setting_key='video_scenes_paused'",
+        null
+    ).use { cursor -> cursor.moveToFirst() && cursor.getInt(0) != 0 }
+
+    fun videoSceneProgress(): VideoSceneProgress {
+        val totalVideos = scalar("SELECT COUNT(*) FROM media WHERE mime_type LIKE 'video/%'")
+        val completedVideos = scalar("SELECT COUNT(*) FROM video_scene_state WHERE complete=1")
+        val sceneCount = scalar("SELECT COUNT(*) FROM video_scenes")
+        return VideoSceneProgress(
+            totalVideos = totalVideos,
+            completedVideos = completedVideos,
+            sceneCount = sceneCount,
+            paused = isVideoSceneProcessingPaused()
+        )
+    }
+
+    fun nextVideoSceneTask(): VideoSceneTask? = readableDatabase.rawQuery(
+        """SELECT m.uri, MAX(m.duration_ms, COALESCE(s.duration_ms, 0)),
+            COALESCE(s.next_sample_ms, 0), COALESCE(s.last_scene_ms, -1), s.previous_signature
+            FROM media m LEFT JOIN video_scene_state s ON s.media_uri=m.uri
+            WHERE m.mime_type LIKE 'video/%' AND COALESCE(s.complete, 0)=0
+            ORDER BY m.date_taken DESC, m.uri ASC LIMIT 1""",
+        null
+    ).use { cursor ->
+        if (cursor.moveToFirst()) {
+            VideoSceneTask(
+                videoUri = cursor.getString(0),
+                durationMs = cursor.getLong(1),
+                nextSampleMs = cursor.getLong(2),
+                lastSceneMs = cursor.getLong(3),
+                previousSignature = if (cursor.isNull(4)) null else cursor.getBlob(4)
+            )
+        } else {
+            null
+        }
+    }
+
+    fun updateVideoDuration(videoUri: String, durationMs: Long) {
+        if (durationMs <= 0L) return
+        writableDatabase.update(
+            "media",
+            ContentValues().apply { put("duration_ms", durationMs) },
+            "uri=? AND duration_ms<=0",
+            arrayOf(videoUri)
+        )
+        writableDatabase.update(
+            "video_scene_state",
+            ContentValues().apply { put("duration_ms", durationMs) },
+            "media_uri=?",
+            arrayOf(videoUri)
+        )
+    }
+
+    fun checkpointVideoScene(
+        videoUri: String,
+        durationMs: Long,
+        nextSampleMs: Long,
+        lastSceneMs: Long,
+        previousSignature: ByteArray?,
+        complete: Boolean,
+        scene: VideoScene? = null
+    ) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val state = ContentValues().apply {
+                put("media_uri", videoUri)
+                put("duration_ms", durationMs)
+                put("next_sample_ms", nextSampleMs)
+                put("last_scene_ms", lastSceneMs)
+                if (previousSignature == null) putNull("previous_signature") else put("previous_signature", previousSignature)
+                put("complete", if (complete) 1 else 0)
+                put("error", "")
+            }
+            db.insertWithOnConflict("video_scene_state", null, state, SQLiteDatabase.CONFLICT_REPLACE)
+            scene?.let {
+                db.insertWithOnConflict(
+                    "video_scenes",
+                    null,
+                    ContentValues().apply {
+                        put("media_uri", it.videoUri)
+                        put("timestamp_ms", it.timestampMs)
+                        put("thumbnail_path", it.thumbnailPath)
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun markVideoScenesFailed(videoUri: String, reason: String) {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("complete", 1)
+            put("error", reason.take(180))
+        }
+        val changed = db.update("video_scene_state", values, "media_uri=?", arrayOf(videoUri))
+        if (changed == 0) {
+            db.insertWithOnConflict(
+                "video_scene_state",
+                null,
+                ContentValues().apply {
+                    put("media_uri", videoUri)
+                    put("complete", 1)
+                    put("error", reason.take(180))
+                },
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+        }
+    }
+
+    fun videoSceneVideosPage(offset: Int = 0, limit: Int = 32): VideoSceneVideosPage {
+        val safeLimit = limit.coerceAtLeast(1)
+        val rows = readableDatabase.rawQuery(
+            """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
+                m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
+                COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed,
+                (SELECT COUNT(*) FROM video_scenes v WHERE v.media_uri=m.uri),
+                COALESCE(s.complete, 0), COALESCE(s.next_sample_ms, 0), COALESCE(s.error, '')
+                FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
+                LEFT JOIN video_scene_state s ON s.media_uri=m.uri
+                WHERE m.mime_type LIKE 'video/%' GROUP BY m.uri
+                ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
+            arrayOf((safeLimit + 1).toString(), offset.coerceAtLeast(0).toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(
+                        VideoSceneVideo(
+                            media = cursor.toMediaEntry(),
+                            sceneCount = cursor.getInt(14),
+                            complete = cursor.getInt(15) != 0,
+                            nextSampleMs = cursor.getLong(16),
+                            error = cursor.getString(17)
+                        )
+                    )
+                }
+            }
+        }
+        return VideoSceneVideosPage(rows.take(safeLimit), rows.size > safeLimit)
+    }
+
+    fun videoScenesPage(videoUri: String, offset: Int = 0, limit: Int = 48): VideoScenePage {
+        val safeLimit = limit.coerceAtLeast(1)
+        val rows = readableDatabase.rawQuery(
+            """SELECT id, media_uri, timestamp_ms, thumbnail_path FROM video_scenes
+                WHERE media_uri=? ORDER BY timestamp_ms ASC LIMIT ? OFFSET ?""",
+            arrayOf(videoUri, (safeLimit + 1).toString(), offset.coerceAtLeast(0).toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(VideoScene(cursor.getLong(0), cursor.getString(1), cursor.getLong(2), cursor.getString(3)))
+                }
+            }
+        }
+        return VideoScenePage(rows.take(safeLimit), rows.size > safeLimit)
     }
 
     private fun scalar(sql: String): Int = readableDatabase.rawQuery(sql, null).use {

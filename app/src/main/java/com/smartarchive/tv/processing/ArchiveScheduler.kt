@@ -19,8 +19,12 @@ object ArchiveScheduler {
             .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, request)
     }
 
-    fun enqueueNextBatch(context: Context, analysisStep: Boolean) {
-        val delaySeconds = if (analysisStep) 3L else 1L
+    fun enqueueNextBatch(context: Context, analysisStep: Boolean, deferForThermal: Boolean = false) {
+        val delaySeconds = when {
+            deferForThermal -> 15L * 60L
+            analysisStep -> 3L
+            else -> 1L
+        }
         val request = OneTimeWorkRequestBuilder<ArchiveWorker>()
             .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)

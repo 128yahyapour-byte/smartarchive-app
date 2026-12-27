@@ -122,3 +122,45 @@ data class SearchMediaPage(
     val results: List<SearchMediaResult>,
     val hasMore: Boolean
 )
+
+
+
+data class VideoScene(
+    val id: Long,
+    val videoUri: String,
+    val timestampMs: Long,
+    val thumbnailPath: String
+)
+
+data class VideoScenePage(
+    val scenes: List<VideoScene>,
+    val hasMore: Boolean
+)
+
+data class VideoSceneVideo(
+    val media: MediaEntry,
+    val sceneCount: Int,
+    val complete: Boolean,
+    val nextSampleMs: Long,
+    val error: String
+)
+
+data class VideoSceneVideosPage(
+    val videos: List<VideoSceneVideo>,
+    val hasMore: Boolean
+)
+
+data class VideoSceneProgress(
+    val totalVideos: Int = 0,
+    val completedVideos: Int = 0,
+    val sceneCount: Int = 0,
+    val paused: Boolean = false
+)
+
+data class VideoSceneTask(
+    val videoUri: String,
+    val durationMs: Long,
+    val nextSampleMs: Long,
+    val lastSceneMs: Long,
+    val previousSignature: ByteArray?
+)

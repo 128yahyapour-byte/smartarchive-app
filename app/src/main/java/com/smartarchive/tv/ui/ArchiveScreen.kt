@@ -1,6 +1,7 @@
 package com.smartarchive.tv.ui
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Size
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -52,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -86,11 +89,18 @@ import com.smartarchive.tv.data.PersonFacesPage
 import com.smartarchive.tv.data.SearchCriteria
 import com.smartarchive.tv.data.SearchMediaResult
 import com.smartarchive.tv.data.SearchOptions
+import com.smartarchive.tv.data.VideoScene
+import com.smartarchive.tv.data.VideoScenePage
+import com.smartarchive.tv.data.VideoSceneProgress
+import com.smartarchive.tv.data.VideoSceneVideo
+import com.smartarchive.tv.data.VideoSceneVideosPage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -150,19 +160,30 @@ fun ArchiveScreen(
     searchLoading: Boolean,
     onSearch: (SearchCriteria) -> Unit,
     onLoadMoreSearch: suspend () -> Unit,
-    onCorrectLabels: (String, Map<String, String?>) -> Unit
+    onCorrectLabels: (String, Map<String, String?>) -> Unit,
+    videoSceneProgress: VideoSceneProgress,
+    loadVideoSceneVideos: suspend (Int) -> VideoSceneVideosPage,
+    loadVideoScenes: suspend (String, Int) -> VideoScenePage,
+    onSetVideoSceneProcessingPaused: (Boolean) -> Unit
 ) {
     var showCollections by remember { mutableStateOf(false) }
     var showPeople by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
+    var showVideoScenes by remember { mutableStateOf(false) }
     var currentPerson by remember { mutableStateOf<PersonCluster?>(null) }
     var currentCollection by remember { mutableStateOf<ArchiveCollection?>(null) }
     var collectionMedia by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
     var collectionHasMore by remember { mutableStateOf(false) }
     var selectedMedia by remember { mutableStateOf<MediaEntry?>(null) }
+    var selectedMediaPositionMs by remember { mutableStateOf(0L) }
     var showCreateCollection by remember { mutableStateOf(false) }
     var collectionTarget by remember { mutableStateOf<MediaEntry?>(null) }
     val firstActionFocus = remember { FocusRequester() }
+
+    fun openMedia(entry: MediaEntry, positionMs: Long = 0L) {
+        selectedMediaPositionMs = positionMs.coerceAtLeast(0L)
+        selectedMedia = entry
+    }
 
     LaunchedEffect(Unit) {
         delay(250)
@@ -233,10 +254,11 @@ fun ArchiveScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch, onClick = {
+                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch && !showVideoScenes, onClick = {
                     showCollections = false
                     showPeople = false
                     showSearch = false
+                    showVideoScenes = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -244,6 +266,7 @@ fun ArchiveScreen(
                     showCollections = true
                     showPeople = false
                     showSearch = false
+                    showVideoScenes = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -251,11 +274,21 @@ fun ArchiveScreen(
                     showPeople = true
                     showCollections = false
                     showSearch = false
+                    showVideoScenes = false
                     currentCollection = null
                     currentPerson = null
                 })
                 SectionButton("جست‌وجو", selected = showSearch, onClick = {
                     showSearch = true
+                    showPeople = false
+                    showCollections = false
+                    showVideoScenes = false
+                    currentPerson = null
+                    currentCollection = null
+                })
+                SectionButton("صحنه‌های ویدیو", selected = showVideoScenes, onClick = {
+                    showVideoScenes = true
+                    showSearch = false
                     showPeople = false
                     showCollections = false
                     currentPerson = null
@@ -303,8 +336,16 @@ fun ArchiveScreen(
                     loading = searchLoading,
                     onSearch = onSearch,
                     onLoadMore = onLoadMoreSearch,
-                    onOpen = { selectedMedia = it },
+                    onOpen = { openMedia(it) },
                     onCorrectLabels = onCorrectLabels
+                )
+                showVideoScenes -> VideoScenesView(
+                    progress = videoSceneProgress,
+                    loadVideos = loadVideoSceneVideos,
+                    loadScenes = loadVideoScenes,
+                    onSetPaused = onSetVideoSceneProcessingPaused,
+                    modalOpen = selectedMedia != null,
+                    onOpenScene = { entry, positionMs -> openMedia(entry, positionMs) }
                 )
                 state.media.isEmpty() -> EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
                 showCollections && currentCollection == null -> CollectionsView(
@@ -332,7 +373,7 @@ fun ArchiveScreen(
                                     collectionHasMore = page.hasMore
                                 }
                             },
-                            onOpen = { selectedMedia = it }
+                            onOpen = { openMedia(it) }
                         )
                     }
                 }
@@ -354,7 +395,11 @@ fun ArchiveScreen(
         MediaDetailDialog(
             entry = entry,
             collections = state.collections,
-            onDismiss = { selectedMedia = null },
+            initialPositionMs = selectedMediaPositionMs,
+            onDismiss = {
+                selectedMedia = null
+                selectedMediaPositionMs = 0L
+            },
             onAddToCollection = { collectionTarget = entry }
         )
     }
@@ -634,6 +679,7 @@ private fun AddToCollectionDialog(
 private fun MediaDetailDialog(
     entry: MediaEntry,
     collections: List<ArchiveCollection>,
+    initialPositionMs: Long,
     onDismiss: () -> Unit,
     onAddToCollection: () -> Unit
 ) {
@@ -654,7 +700,7 @@ private fun MediaDetailDialog(
                 Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     Box(modifier = Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
                         if (entry.isVideo) {
-                            VideoPlayer(uri = entry.uri)
+                            VideoPlayer(uri = entry.uri, initialPositionMs = initialPositionMs)
                         } else {
                             MediaThumbnail(entry = entry, targetSize = 1440, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)))
                         }
@@ -700,12 +746,13 @@ private fun DetailLine(label: String, value: String) {
 }
 
 @Composable
-private fun VideoPlayer(uri: String) {
+private fun VideoPlayer(uri: String, initialPositionMs: Long) {
     val context = LocalContext.current
-    val player = remember(uri) {
+    val player = remember(uri, initialPositionMs) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(Uri.parse(uri)))
             prepare()
+            seekTo(initialPositionMs.coerceAtLeast(0L))
             playWhenReady = false
         }
     }
@@ -1407,4 +1454,324 @@ private fun EditLabelsDialog(
         titleContentColor = Paper,
         textContentColor = Paper
     )
+}
+
+
+
+@Composable
+private fun VideoScenesView(
+    progress: VideoSceneProgress,
+    loadVideos: suspend (Int) -> VideoSceneVideosPage,
+    loadScenes: suspend (String, Int) -> VideoScenePage,
+    onSetPaused: (Boolean) -> Unit,
+    modalOpen: Boolean,
+    onOpenScene: (MediaEntry, Long) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var videos by remember { mutableStateOf<List<VideoSceneVideo>>(emptyList()) }
+    var videosHasMore by remember { mutableStateOf(false) }
+    var videosLoading by remember { mutableStateOf(false) }
+    var selectedVideo by remember { mutableStateOf<VideoSceneVideo?>(null) }
+    var scenes by remember { mutableStateOf<List<VideoScene>>(emptyList()) }
+    var scenesHasMore by remember { mutableStateOf(false) }
+    var scenesLoading by remember { mutableStateOf(false) }
+    var scenesLoadingMore by remember { mutableStateOf(false) }
+
+    LaunchedEffect(progress.totalVideos, progress.sceneCount, progress.completedVideos) {
+        val existingVideos = videos
+        videosLoading = true
+        try {
+            val page = loadVideos(0)
+            val firstPageUris = page.videos.mapTo(mutableSetOf()) { it.media.uri }
+            videos = (page.videos + existingVideos.filterNot { it.media.uri in firstPageUris })
+                .distinctBy { it.media.uri }
+            videosHasMore = page.hasMore || existingVideos.size > page.videos.size
+            selectedVideo?.let { selected ->
+                videos.firstOrNull { it.media.uri == selected.media.uri }?.let { selectedVideo = it }
+            }
+        } finally {
+            videosLoading = false
+        }
+    }
+    LaunchedEffect(selectedVideo?.media?.uri, progress.sceneCount, progress.completedVideos) {
+        val videoUri = selectedVideo?.media?.uri
+        if (videoUri == null) {
+            scenes = emptyList()
+            scenesHasMore = false
+        } else {
+            val existingScenes = scenes.filter { it.videoUri == videoUri }
+            scenesLoading = true
+            try {
+                val page = loadScenes(videoUri, 0)
+                val firstPageIds = page.scenes.mapTo(mutableSetOf()) { it.id }
+                scenes = (page.scenes + existingScenes.filterNot { it.id in firstPageIds })
+                    .distinctBy { it.id }
+                    .sortedBy { it.timestampMs }
+                scenesHasMore = page.hasMore || existingScenes.size > page.scenes.size
+            } finally {
+                scenesLoading = false
+            }
+        }
+    }
+    BackHandler(enabled = selectedVideo != null && !modalOpen) {
+        selectedVideo = null
+    }
+
+    fun loadMoreVideos() {
+        if (videosLoading || !videosHasMore) return
+        scope.launch {
+            videosLoading = true
+            try {
+                val page = loadVideos(videos.size)
+                videos = videos + page.videos
+                videosHasMore = page.hasMore
+            } finally {
+                videosLoading = false
+            }
+        }
+    }
+
+    fun loadMoreScenes(videoUri: String) {
+        if (scenesLoadingMore || !scenesHasMore) return
+        scope.launch {
+            scenesLoadingMore = true
+            try {
+                val page = loadScenes(videoUri, scenes.size)
+                scenes = scenes + page.scenes
+                scenesHasMore = page.hasMore
+            } finally {
+                scenesLoadingMore = false
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("مرور صحنه‌های ویدیو", color = Paper, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "${progress.completedVideos} از ${progress.totalVideos} ویدیو · ${progress.sceneCount} لحظهٔ کلیدی" +
+                        if (progress.paused) " · پردازش متوقف است" else "",
+                    color = Muted,
+                    fontSize = 15.sp
+                )
+            }
+            OutlinedButton(
+                onClick = { onSetPaused(!progress.paused) },
+                enabled = progress.totalVideos > 0
+            ) {
+                Text(if (progress.paused) "ادامهٔ پردازش" else "توقف پردازش")
+            }
+        }
+
+        when {
+            progress.totalVideos == 0 -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("هنوز ویدیویی در آرشیو نیست", color = Muted, fontSize = 22.sp)
+            }
+            selectedVideo == null -> {
+                if (videosLoading && videos.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("در حال بارگذاری ویدیوها…", color = Muted, fontSize = 20.sp)
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(videos, key = { it.media.uri }) { video ->
+                            VideoSceneVideoCard(video = video, onClick = { selectedVideo = video })
+                        }
+                        if (videosHasMore) {
+                            item(key = "more-video-scenes-videos") {
+                                OutlinedButton(
+                                    onClick = ::loadMoreVideos,
+                                    enabled = !videosLoading,
+                                    modifier = Modifier.fillMaxWidth().height(72.dp)
+                                ) {
+                                    Text(if (videosLoading) "در حال بارگذاری…" else "ویدیوهای بیشتر")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            else -> {
+                val video = selectedVideo!!
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(onClick = { selectedVideo = null }) { Text("بازگشت به ویدیوها") }
+                    Text(video.media.name, color = Paper, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        when {
+                            video.error.isNotBlank() -> "تحلیل صحنه‌ها انجام نشد"
+                            video.complete && video.sceneCount == 0 -> "صحنهٔ قابل‌نمایشی پیدا نشد"
+                            video.complete -> "${video.sceneCount} صحنه"
+                            progress.paused -> "متوقف · تا ${formatTimelineTime(video.nextSampleMs)}"
+                            video.sceneCount > 0 -> "در حال پردازش · تا ${formatTimelineTime(video.nextSampleMs)}"
+                            else -> "در صف پردازش"
+                        },
+                        color = if (video.error.isNotBlank()) Gold else Muted,
+                        fontSize = 14.sp
+                    )
+                }
+                if (scenesLoading && scenes.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("در حال بارگذاری لحظه‌ها…", color = Muted, fontSize = 20.sp)
+                    }
+                } else if (scenes.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            if (video.error.isNotBlank()) "${video.error}"
+                            else if (video.complete) "برای این ویدیو فریمی ثبت نشد."
+                            else "با ادامهٔ پردازش، لحظه‌های ویدیو اینجا ظاهر می‌شوند.",
+                            color = Muted,
+                            fontSize = 20.sp
+                        )
+                    }
+                } else {
+                    val groups = scenes.groupBy { it.timestampMs / SCENE_TIME_BUCKET_MS }.toSortedMap()
+                    LazyColumn(
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        groups.forEach { (bucket, groupScenes) ->
+                            val fromMs = bucket * SCENE_TIME_BUCKET_MS
+                            val untilMs = minOf(fromMs + SCENE_TIME_BUCKET_MS, video.media.durationMs.takeIf { it > 0L } ?: fromMs + SCENE_TIME_BUCKET_MS)
+                            item(key = "scene-time-$fromMs") {
+                                VideoSceneTimeGroup(
+                                    title = "${formatTimelineTime(fromMs)} تا ${formatTimelineTime(untilMs)}",
+                                    video = video.media,
+                                    scenes = groupScenes,
+                                    onOpenScene = onOpenScene
+                                )
+                            }
+                        }
+                        if (scenesHasMore) {
+                            item(key = "more-video-scenes") {
+                                OutlinedButton(
+                                    onClick = { loadMoreScenes(video.media.uri) },
+                                    enabled = !scenesLoadingMore,
+                                    modifier = Modifier.fillMaxWidth().height(64.dp)
+                                ) {
+                                    Text(if (scenesLoadingMore) "در حال بارگذاری…" else "لحظه‌های بعدی")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoSceneVideoCard(video: VideoSceneVideo, onClick: () -> Unit) {
+    FocusCard(onClick = onClick, modifier = Modifier.fillMaxWidth().height(222.dp)) {
+        Column {
+            MediaThumbnail(video.media, targetSize = 320, modifier = Modifier.fillMaxWidth().height(132.dp))
+            Text(
+                video.media.name,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                color = Paper,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val status = when {
+                video.error.isNotBlank() -> "تحلیل ناموفق"
+                video.complete && video.sceneCount == 0 -> "صحنه‌ای ثبت نشد"
+                video.complete -> "${video.sceneCount} لحظهٔ کلیدی"
+                video.sceneCount > 0 -> "${video.sceneCount} لحظه · تا ${formatTimelineTime(video.nextSampleMs)}"
+                else -> "در صف تحلیل صحنه"
+            }
+            Text(
+                status,
+                modifier = Modifier.padding(horizontal = 10.dp),
+                color = if (video.error.isNotBlank()) Gold else Muted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoSceneTimeGroup(
+    title: String,
+    video: MediaEntry,
+    scenes: List<VideoScene>,
+    onOpenScene: (MediaEntry, Long) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, color = Gold, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(scenes, key = { it.id }) { scene ->
+                FocusCard(
+                    onClick = { onOpenScene(video, scene.timestampMs) },
+                    modifier = Modifier.width(196.dp).height(142.dp)
+                ) {
+                    Column {
+                        SceneThumbnail(scene, Modifier.fillMaxWidth().height(108.dp))
+                        Text(
+                            formatTimelineTime(scene.timestampMs),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            color = Paper,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SceneThumbnail(scene: VideoScene, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(initialValue = null, scene.thumbnailPath) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                BitmapFactory.decodeFile(File(context.filesDir, scene.thumbnailPath).absolutePath)
+            }.getOrNull()
+        }
+    }
+    Box(modifier = modifier.background(Raised), contentAlignment = Alignment.Center) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap!!.asImageBitmap(),
+                contentDescription = "لحظهٔ ${formatTimelineTime(scene.timestampMs)}",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text("فریم ویدیو", color = Muted, fontSize = 14.sp)
+        }
+    }
+}
+
+private const val SCENE_TIME_BUCKET_MS = 5L * 60L * 1_000L
+
+private fun formatTimelineTime(timeMs: Long): String {
+    val totalSeconds = timeMs.coerceAtLeast(0L) / 1_000L
+    val hours = totalSeconds / 3_600L
+    val minutes = (totalSeconds % 3_600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        "%d:%02d:%02d".format(Locale.ROOT, hours, minutes, seconds)
+    } else {
+        "%d:%02d".format(Locale.ROOT, minutes, seconds)
+    }
 }

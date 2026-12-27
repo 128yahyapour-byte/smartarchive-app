@@ -87,7 +87,11 @@ class MainActivity : ComponentActivity() {
                     searchLoading = state.searchLoading,
                     onSearch = viewModel::search,
                     onLoadMoreSearch = viewModel::loadMoreSearch,
-                    onCorrectLabels = viewModel::correctLabels
+                    onCorrectLabels = viewModel::correctLabels,
+                    videoSceneProgress = state.videoSceneProgress,
+                    loadVideoSceneVideos = viewModel::videoSceneVideos,
+                    loadVideoScenes = viewModel::videoScenes,
+                    onSetVideoSceneProcessingPaused = viewModel::setVideoSceneProcessingPaused
                 )
             }
         }

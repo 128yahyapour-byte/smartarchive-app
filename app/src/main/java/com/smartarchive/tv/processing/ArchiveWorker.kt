@@ -14,6 +14,7 @@ class ArchiveWorker(
     override suspend fun doWork(): Result {
         val database = ArchiveDatabase(applicationContext)
         var analysisStep = false
+        var deferForThermal = false
         return try {
             val directory = database.nextUnscannedDirectory()
             when {
@@ -27,7 +28,7 @@ class ArchiveWorker(
                         database.nextPendingStoreKey()!!
                     )
                 }
-                else -> {
+                database.nextUnanalyzed() != null -> {
                     for (index in 0 until 4) {
                         val item = database.nextUnanalyzed() ?: break
                         analysisStep = true
@@ -53,10 +54,21 @@ class ArchiveWorker(
                         }
                     }
                 }
+                !database.isVideoSceneProcessingPaused() && database.nextVideoSceneTask() != null -> {
+                    analysisStep = true
+                    if (VideoSceneIndexer.isThermallySevere(applicationContext)) {
+                        deferForThermal = true
+                    } else {
+                        database.nextVideoSceneTask()?.let { task ->
+                            VideoSceneIndexer(applicationContext, database).processBatch(task)
+                        }
+                        deferForThermal = VideoSceneIndexer.isThermallySevere(applicationContext)
+                    }
+                }
             }
 
             if (database.hasPendingWork()) {
-                ArchiveScheduler.enqueueNextBatch(applicationContext, analysisStep)
+                ArchiveScheduler.enqueueNextBatch(applicationContext, analysisStep, deferForThermal)
             }
             Result.success()
         } catch (error: CancellationException) {
