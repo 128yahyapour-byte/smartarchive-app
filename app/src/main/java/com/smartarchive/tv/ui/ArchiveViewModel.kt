@@ -14,8 +14,13 @@ import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.MediaPage
 import com.smartarchive.tv.data.PersonCluster
 import com.smartarchive.tv.data.PersonFacesPage
+import com.smartarchive.tv.data.SearchCriteria
+import com.smartarchive.tv.data.SearchMediaResult
+import com.smartarchive.tv.data.SearchOptions
 import com.smartarchive.tv.processing.ArchiveScheduler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -28,12 +33,18 @@ data class ArchiveUiState(
     val people: List<PersonCluster> = emptyList(),
     val peopleHasMore: Boolean = false,
     val peopleRevision: Int = 0,
+    val searchOptions: SearchOptions = SearchOptions(),
+    val searchCriteria: SearchCriteria = SearchCriteria(),
+    val searchResults: List<SearchMediaResult> = emptyList(),
+    val searchHasMore: Boolean = false,
+    val searchLoading: Boolean = false,
     val counts: ArchiveCounts = ArchiveCounts(0, 0, 0),
     val message: String = ""
 )
 
 class ArchiveViewModel(application: Application) : AndroidViewModel(application) {
     private val database = ArchiveDatabase(application)
+    private var searchJob: Job? = null
     private val _state = MutableStateFlow(ArchiveUiState())
     val state: StateFlow<ArchiveUiState> = _state
 
@@ -44,6 +55,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             val collections = database.collections()
             val currentPeopleCount = if (resetMedia) 0 else _state.value.people.size
             val peoplePage = database.peoplePage(limit = currentPeopleCount.coerceAtLeast(PEOPLE_PAGE_SIZE))
+            val searchOptions = database.searchOptions()
             val counts = database.counts()
             _state.value = _state.value.copy(
                 media = page.entries,
@@ -51,6 +63,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 collections = collections,
                 people = peoplePage.people,
                 peopleHasMore = peoplePage.hasMore,
+                searchOptions = searchOptions,
                 counts = counts
             )
         }
@@ -78,6 +91,55 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun search(criteria: SearchCriteria) {
+        _state.value = _state.value.copy(
+            searchCriteria = criteria,
+            searchResults = emptyList(),
+            searchHasMore = false,
+            searchLoading = true
+        )
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(250)
+            val page = database.searchMedia(criteria, limit = SEARCH_PAGE_SIZE)
+            val latest = _state.value
+            if (latest.searchCriteria == criteria) {
+                _state.value = latest.copy(
+                    searchResults = page.results,
+                    searchHasMore = page.hasMore,
+                    searchLoading = false
+                )
+            }
+        }
+    }
+
+    suspend fun loadMoreSearch() = withContext(Dispatchers.IO) {
+        val current = _state.value
+        if (current.searchHasMore && !current.searchLoading) {
+            val page = database.searchMedia(
+                current.searchCriteria,
+                offset = current.searchResults.size,
+                limit = SEARCH_PAGE_SIZE
+            )
+            val latest = _state.value
+            if (latest.searchCriteria == current.searchCriteria) {
+                _state.value = latest.copy(
+                    searchResults = latest.searchResults + page.results,
+                    searchHasMore = page.hasMore
+                )
+            }
+        }
+    }
+
+    fun correctLabels(mediaUri: String, corrections: Map<String, String?>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.correctLabels(mediaUri, corrections)
+            val options = database.searchOptions()
+            _state.value = _state.value.copy(searchOptions = options)
+            search(_state.value.searchCriteria)
+        }
+    }
+
     suspend fun personFaces(personId: Long, offset: Int): PersonFacesPage = withContext(Dispatchers.IO) {
         database.personFacesPage(personId, offset)
     }
@@ -99,10 +161,12 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             update()
             val current = _state.value
             val page = database.peoplePage(limit = current.people.size.coerceAtLeast(PEOPLE_PAGE_SIZE))
+            val searchOptions = database.searchOptions()
             _state.value = current.copy(
                 people = page.people,
                 peopleHasMore = page.hasMore,
-                peopleRevision = current.peopleRevision + 1
+                peopleRevision = current.peopleRevision + 1,
+                searchOptions = searchOptions
             )
         }
     }
@@ -155,6 +219,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
     companion object {
         const val MEDIA_PAGE_SIZE = 200
         const val PEOPLE_PAGE_SIZE = 200
+        const val SEARCH_PAGE_SIZE = 48
     }
 
     override fun onCleared() {

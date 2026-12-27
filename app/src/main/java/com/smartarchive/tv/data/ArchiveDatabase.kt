@@ -4,8 +4,12 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 2) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 3) {
     private data class ExistingFace(
         val id: Long,
         val left: Float,
@@ -48,6 +52,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 FOREIGN KEY(media_uri) REFERENCES media(uri) ON DELETE CASCADE
             )""".trimIndent()
         )
+        createSearchIndexes(db)
         db.execSQL(
             """CREATE TABLE collections (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -95,6 +100,13 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             db.execSQL("ALTER TABLE media ADD COLUMN faces_indexed INTEGER NOT NULL DEFAULT 0")
             createPeopleTables(db)
         }
+        if (oldVersion < 3) createSearchIndexes(db)
+    }
+
+    private fun createSearchIndexes(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS tags_label_idx ON tags(label, media_uri)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS people_name_idx ON people(name)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS media_type_date_idx ON media(mime_type, date_taken DESC)")
     }
 
     private fun createPeopleTables(db: SQLiteDatabase) {
@@ -579,6 +591,188 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
 
     private fun deleteEmptyPeople(db: SQLiteDatabase) {
         db.execSQL("DELETE FROM people WHERE NOT EXISTS (SELECT 1 FROM person_faces WHERE person_id=people.id)")
+    }
+
+    fun searchOptions(): SearchOptions {
+        val people = readableDatabase.rawQuery(
+            """SELECT p.id, p.name, COUNT(DISTINCT f.media_uri)
+                FROM people p JOIN person_faces f ON f.person_id=p.id
+                WHERE TRIM(p.name)<>'' GROUP BY p.id ORDER BY p.name COLLATE NOCASE""",
+            null
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(SearchPersonOption(cursor.getLong(0), cursor.getString(1), cursor.getInt(2)))
+            }
+        }
+        val labels = readableDatabase.rawQuery(
+            "SELECT label, COUNT(DISTINCT media_uri) FROM tags GROUP BY label ORDER BY 2 DESC, label COLLATE NOCASE",
+            null
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(SearchLabelOption(cursor.getString(0), cursor.getInt(1)))
+            }
+        }
+        return SearchOptions(people = people, labels = labels, dates = searchDateOptions())
+    }
+
+    private fun searchDateOptions(): List<SearchDateOption> {
+        val now = System.currentTimeMillis()
+        val calendar = Calendar.getInstance()
+        val yearStart = (calendar.clone() as Calendar).apply {
+            set(Calendar.MONTH, Calendar.JANUARY)
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val yearFrom = yearStart.timeInMillis
+        yearStart.add(Calendar.YEAR, 1)
+        val yearUntil = yearStart.timeInMillis
+
+        val monthFormat = SimpleDateFormat("MMMM yyyy", Locale.forLanguageTag("fa-IR"))
+        val months = readableDatabase.rawQuery(
+            "SELECT DISTINCT strftime('%Y-%m', date_taken / 1000, 'unixepoch', 'localtime') FROM media WHERE date_taken>0 ORDER BY 1 DESC",
+            null
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val parts = cursor.getString(0)?.split('-') ?: continue
+                    val year = parts.getOrNull(0)?.toIntOrNull() ?: continue
+                    val month = parts.getOrNull(1)?.toIntOrNull() ?: continue
+                    val start = Calendar.getInstance().apply {
+                        clear()
+                        set(year, month - 1, 1, 0, 0, 0)
+                    }
+                    val from = start.timeInMillis
+                    start.add(Calendar.MONTH, 1)
+                    add(SearchDateOption("month:$year-$month", monthFormat.format(Date(from)), from, start.timeInMillis))
+                }
+            }
+        }
+        return listOf(
+            SearchDateOption("all", "همهٔ تاریخ‌ها", null, null),
+            SearchDateOption("last30", "۳۰ روز اخیر", now - 30L * 24 * 60 * 60 * 1000, now + 1),
+            SearchDateOption("year", "امسال", yearFrom, yearUntil)
+        ) + months
+    }
+
+    fun searchMedia(criteria: SearchCriteria, offset: Int = 0, limit: Int = 48): SearchMediaPage {
+        val where = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        val query = criteria.query.trim()
+        if (query.isNotEmpty()) {
+            val pattern = "%$query%"
+            where += """(m.name LIKE ? OR EXISTS (
+                SELECT 1 FROM tags query_tags WHERE query_tags.media_uri=m.uri AND query_tags.label LIKE ?
+            ) OR EXISTS (
+                SELECT 1 FROM person_faces query_faces JOIN people query_people ON query_people.id=query_faces.person_id
+                WHERE query_faces.media_uri=m.uri AND query_people.name LIKE ?
+            ))"""
+            args += listOf(pattern, pattern, pattern)
+        }
+        criteria.personId?.let {
+            where += "EXISTS (SELECT 1 FROM person_faces filter_faces WHERE filter_faces.media_uri=m.uri AND filter_faces.person_id=?)"
+            args += it.toString()
+        }
+        criteria.label?.let {
+            where += "EXISTS (SELECT 1 FROM tags filter_tags WHERE filter_tags.media_uri=m.uri AND filter_tags.label=?)"
+            args += it
+        }
+        criteria.dateFrom?.let {
+            where += "m.date_taken>=?"
+            args += it.toString()
+        }
+        criteria.dateUntil?.let {
+            where += "m.date_taken<?"
+            args += it.toString()
+        }
+        when (criteria.mediaType) {
+            "image" -> where += "m.mime_type LIKE 'image/%'"
+            "video" -> where += "m.mime_type LIKE 'video/%'"
+        }
+
+        val safeLimit = limit.coerceAtLeast(1)
+        val sql = """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
+            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
+            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
+            FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
+            WHERE ${where.joinToString(" AND ").ifBlank { "1=1" }}
+            GROUP BY m.uri ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?"""
+        args += listOf((safeLimit + 1).toString(), offset.coerceAtLeast(0).toString())
+        val rows = readableDatabase.rawQuery(sql, args.toTypedArray()).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val entry = cursor.toMediaEntry()
+                    val matchedTags = when {
+                        criteria.label != null -> entry.labels.filter { it.equals(criteria.label, ignoreCase = true) }
+                        query.isNotEmpty() -> entry.labels.filter { it.contains(query, ignoreCase = true) }
+                        else -> emptyList()
+                    }
+                    add(
+                        SearchMediaResult(
+                            entry = entry,
+                            matchedTags = matchedTags,
+                            matchedPeople = matchingPeople(entry.uri, criteria, query),
+                            matchedByFileName = query.isNotEmpty() && entry.name.contains(query, ignoreCase = true)
+                        )
+                    )
+                }
+            }
+        }
+        return SearchMediaPage(rows.take(safeLimit), rows.size > safeLimit)
+    }
+
+    private fun matchingPeople(mediaUri: String, criteria: SearchCriteria, query: String): List<String> = readableDatabase.rawQuery(
+        """SELECT DISTINCT p.id, p.name FROM person_faces f JOIN people p ON p.id=f.person_id
+            WHERE f.media_uri=? AND TRIM(p.name)<>'' ORDER BY p.name COLLATE NOCASE""",
+        arrayOf(mediaUri)
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(0)
+                val name = cursor.getString(1)
+                if (criteria.personId == id || (query.isNotEmpty() && name.contains(query, ignoreCase = true))) add(name)
+            }
+        }
+    }
+
+    fun correctLabels(mediaUri: String, corrections: Map<String, String?>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val originalConfidence = corrections.keys.associateWith { oldLabel ->
+                db.rawQuery(
+                    "SELECT confidence FROM tags WHERE media_uri=? AND label=?",
+                    arrayOf(mediaUri, oldLabel)
+                ).use { cursor -> if (cursor.moveToFirst()) cursor.getFloat(0) else null }
+            }
+            val edits = corrections.mapNotNull { (oldLabel, rawNewLabel) ->
+                val confidence = originalConfidence[oldLabel] ?: return@mapNotNull null
+                val newLabel = rawNewLabel?.trim()?.takeIf { it.isNotEmpty() }
+                if (newLabel == oldLabel) null else Triple(oldLabel, newLabel, confidence)
+            }
+            edits.forEach { (oldLabel, _, _) ->
+                db.delete("tags", "media_uri=? AND label=?", arrayOf(mediaUri, oldLabel))
+            }
+            edits.forEach { (_, newLabel, confidence) ->
+                if (newLabel != null) {
+                    db.insertWithOnConflict(
+                        "tags",
+                        null,
+                        ContentValues().apply {
+                            put("media_uri", mediaUri)
+                            put("label", newLabel)
+                            put("confidence", confidence)
+                        },
+                        SQLiteDatabase.CONFLICT_REPLACE
+                    )
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun mediaPage(offset: Int = 0, limit: Int = 200): MediaPage = readMediaPage(

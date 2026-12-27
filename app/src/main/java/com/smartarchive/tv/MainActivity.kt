@@ -79,7 +79,15 @@ class MainActivity : ComponentActivity() {
                     onMergePeople = viewModel::mergePeople,
                     onSplitFaces = viewModel::splitFaces,
                     onMoveFaces = viewModel::moveFaces,
-                    onReviewFaces = viewModel::reviewFaces
+                    onReviewFaces = viewModel::reviewFaces,
+                    searchOptions = state.searchOptions,
+                    searchCriteria = state.searchCriteria,
+                    searchResults = state.searchResults,
+                    searchHasMore = state.searchHasMore,
+                    searchLoading = state.searchLoading,
+                    onSearch = viewModel::search,
+                    onLoadMoreSearch = viewModel::loadMoreSearch,
+                    onCorrectLabels = viewModel::correctLabels
                 )
             }
         }

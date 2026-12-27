@@ -83,6 +83,9 @@ import com.smartarchive.tv.data.MediaPage
 import com.smartarchive.tv.data.PersonCluster
 import com.smartarchive.tv.data.PersonFace
 import com.smartarchive.tv.data.PersonFacesPage
+import com.smartarchive.tv.data.SearchCriteria
+import com.smartarchive.tv.data.SearchMediaResult
+import com.smartarchive.tv.data.SearchOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -139,10 +142,19 @@ fun ArchiveScreen(
     onMergePeople: (Long, Long) -> Unit,
     onSplitFaces: (List<Long>) -> Unit,
     onMoveFaces: (List<Long>, Long) -> Unit,
-    onReviewFaces: (List<Long>) -> Unit
+    onReviewFaces: (List<Long>) -> Unit,
+    searchOptions: SearchOptions,
+    searchCriteria: SearchCriteria,
+    searchResults: List<SearchMediaResult>,
+    searchHasMore: Boolean,
+    searchLoading: Boolean,
+    onSearch: (SearchCriteria) -> Unit,
+    onLoadMoreSearch: suspend () -> Unit,
+    onCorrectLabels: (String, Map<String, String?>) -> Unit
 ) {
     var showCollections by remember { mutableStateOf(false) }
     var showPeople by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
     var currentPerson by remember { mutableStateOf<PersonCluster?>(null) }
     var currentCollection by remember { mutableStateOf<ArchiveCollection?>(null) }
     var collectionMedia by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
@@ -221,23 +233,33 @@ fun ArchiveScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionButton("گالری", selected = !showCollections && !showPeople, onClick = {
+                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch, onClick = {
                     showCollections = false
                     showPeople = false
+                    showSearch = false
                     currentPerson = null
                     currentCollection = null
                 })
                 SectionButton("مجموعه‌ها", selected = showCollections, onClick = {
                     showCollections = true
                     showPeople = false
+                    showSearch = false
                     currentPerson = null
                     currentCollection = null
                 })
                 SectionButton("افراد", selected = showPeople, onClick = {
                     showPeople = true
                     showCollections = false
+                    showSearch = false
                     currentCollection = null
                     currentPerson = null
+                })
+                SectionButton("جست‌وجو", selected = showSearch, onClick = {
+                    showSearch = true
+                    showPeople = false
+                    showCollections = false
+                    currentPerson = null
+                    currentCollection = null
                 })
                 if (showCollections && currentCollection == null) {
                     Button(onClick = { showCreateCollection = true }) { Text("مجموعهٔ جدید") }
@@ -272,6 +294,17 @@ fun ArchiveScreen(
                     hasMore = state.peopleHasMore,
                     onLoadMore = onLoadMorePeople,
                     onSelect = { currentPerson = it }
+                )
+                showSearch -> SearchView(
+                    options = searchOptions,
+                    criteria = searchCriteria,
+                    results = searchResults,
+                    hasMore = searchHasMore,
+                    loading = searchLoading,
+                    onSearch = onSearch,
+                    onLoadMore = onLoadMoreSearch,
+                    onOpen = { selectedMedia = it },
+                    onCorrectLabels = onCorrectLabels
                 )
                 state.media.isEmpty() -> EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
                 showCollections && currentCollection == null -> CollectionsView(
@@ -1044,6 +1077,331 @@ private fun RenamePersonDialog(
             )
         },
         confirmButton = { TextButton(onClick = { onRename(name) }, enabled = name.isNotBlank()) { Text("ذخیره") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("لغو") } },
+        containerColor = Panel,
+        titleContentColor = Paper,
+        textContentColor = Paper
+    )
+}
+
+
+
+@Composable
+private fun SearchView(
+    options: SearchOptions,
+    criteria: SearchCriteria,
+    results: List<SearchMediaResult>,
+    hasMore: Boolean,
+    loading: Boolean,
+    onSearch: (SearchCriteria) -> Unit,
+    onLoadMore: suspend () -> Unit,
+    onOpen: (MediaEntry) -> Unit,
+    onCorrectLabels: (String, Map<String, String?>) -> Unit
+) {
+    var showPeoplePicker by remember { mutableStateOf(false) }
+    var showLabelPicker by remember { mutableStateOf(false) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var showTypePicker by remember { mutableStateOf(false) }
+    var editingEntry by remember { mutableStateOf<MediaEntry?>(null) }
+    val gridState = rememberLazyGridState()
+
+    LaunchedEffect(Unit) { onSearch(criteria) }
+    LaunchedEffect(criteria) { gridState.scrollToItem(0) }
+    LaunchedEffect(gridState, results.size, hasMore, loading) {
+        if (!hasMore || loading) return@LaunchedEffect
+        snapshotFlow {
+            val layout = gridState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to layout.totalItemsCount
+        }.filter { (lastVisible, totalItems) -> totalItems > 0 && lastVisible >= totalItems - 6 }
+            .collect { onLoadMore() }
+    }
+
+    val selectedPerson = options.people.firstOrNull { it.id == criteria.personId }
+    val selectedLabel = options.labels.firstOrNull { it.label == criteria.label }
+    val selectedDate = options.dates.firstOrNull { it.key == criteria.dateKey }
+        ?: options.dates.firstOrNull { it.key == "all" }
+    val mediaTypeLabel = when (criteria.mediaType) {
+        "image" -> "عکس"
+        "video" -> "ویدیو"
+        else -> "همهٔ رسانه‌ها"
+    }
+
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(
+            value = criteria.query,
+            onValueChange = { onSearch(criteria.copy(query = it)) },
+            label = { Text("نام فایل، فرد یا برچسب") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(onClick = { showPeoplePicker = true }) {
+                Text(if (criteria.personId == null) "فرد: همه" else "فرد: ${selectedPerson?.name ?: criteria.personId}")
+            }
+            OutlinedButton(onClick = { showLabelPicker = true }) {
+                Text(if (criteria.label == null) "برچسب: همه" else "برچسب: ${selectedLabel?.label ?: criteria.label}")
+            }
+            OutlinedButton(onClick = { showDatePicker = true }) {
+                Text("تاریخ: ${selectedDate?.label ?: "همهٔ تاریخ‌ها"}")
+            }
+            OutlinedButton(onClick = { showTypePicker = true }) { Text("نوع: $mediaTypeLabel") }
+            TextButton(
+                onClick = { onSearch(SearchCriteria()) },
+                enabled = criteria != SearchCriteria()
+            ) { Text("پاک‌کردن فیلترها") }
+        }
+        Text(
+            text = when {
+                loading -> "در حال جست‌وجو…"
+                results.isEmpty() -> "نتیجه‌ای پیدا نشد"
+                else -> "${results.size} نتیجه${if (hasMore) " یا بیشتر" else ""}"
+            },
+            color = Muted,
+            fontSize = 15.sp
+        )
+        if (results.isEmpty() && !loading) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("عبارت یا فیلتر دیگری را امتحان کن.", color = Muted, fontSize = 21.sp)
+            }
+        } else if (results.isNotEmpty()) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(4),
+                state = gridState,
+                contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(results, key = { it.entry.uri }) { result ->
+                    SearchResultCard(
+                        result = result,
+                        onOpen = { onOpen(result.entry) },
+                        onEditLabels = { editingEntry = result.entry }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showPeoplePicker) {
+        SearchOptionDialog(
+            title = "فیلتر بر اساس فرد",
+            options = listOf("all" to "همهٔ افراد") + options.people.map {
+                it.id.toString() to "${it.name} · ${it.mediaCount} فایل"
+            },
+            selected = criteria.personId?.toString() ?: "all",
+            onDismiss = { showPeoplePicker = false },
+            onSelect = { selected ->
+                onSearch(criteria.copy(personId = selected.toLongOrNull()))
+                showPeoplePicker = false
+            }
+        )
+    }
+    if (showLabelPicker) {
+        SearchOptionDialog(
+            title = "فیلتر بر اساس شیء یا صحنه",
+            options = listOf("filter:all" to "همهٔ برچسب‌ها") + options.labels.map {
+                "label:${it.label}" to "${it.label} · ${it.mediaCount} فایل"
+            },
+            selected = criteria.label?.let { "label:$it" } ?: "filter:all",
+            onDismiss = { showLabelPicker = false },
+            onSelect = { selected ->
+                onSearch(criteria.copy(label = selected.removePrefix("label:").takeUnless { selected == "filter:all" }))
+                showLabelPicker = false
+            }
+        )
+    }
+    if (showDatePicker) {
+        SearchOptionDialog(
+            title = "فیلتر بر اساس تاریخ",
+            options = options.dates.map { it.key to it.label },
+            selected = selectedDate?.key ?: "all",
+            onDismiss = { showDatePicker = false },
+            onSelect = { selected ->
+                val date = options.dates.firstOrNull { it.key == selected }
+                onSearch(
+                    criteria.copy(
+                        dateKey = date?.key ?: "all",
+                        dateFrom = date?.fromInclusive,
+                        dateUntil = date?.untilExclusive
+                    )
+                )
+                showDatePicker = false
+            }
+        )
+    }
+    if (showTypePicker) {
+        SearchOptionDialog(
+            title = "فیلتر بر اساس نوع رسانه",
+            options = listOf("all" to "همهٔ رسانه‌ها", "image" to "عکس‌ها", "video" to "ویدیوها"),
+            selected = criteria.mediaType,
+            onDismiss = { showTypePicker = false },
+            onSelect = { selected ->
+                onSearch(criteria.copy(mediaType = selected))
+                showTypePicker = false
+            }
+        )
+    }
+    editingEntry?.let { entry ->
+        EditLabelsDialog(
+            entry = entry,
+            onDismiss = { editingEntry = null },
+            onSave = { corrections ->
+                onCorrectLabels(entry.uri, corrections)
+                editingEntry = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun SearchResultCard(
+    result: SearchMediaResult,
+    onOpen: () -> Unit,
+    onEditLabels: () -> Unit
+) {
+    FocusCard(onClick = onOpen, modifier = Modifier.fillMaxWidth().height(296.dp)) {
+        Column {
+            MediaThumbnail(result.entry, targetSize = 360, modifier = Modifier.fillMaxWidth().height(116.dp))
+            Text(
+                result.entry.name,
+                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp),
+                color = Paper,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val causes = buildList {
+                if (result.matchedByFileName) add("نام فایل")
+                if (result.matchedPeople.isNotEmpty()) add("فرد: ${result.matchedPeople.joinToString("، ")}")
+                if (result.matchedTags.isNotEmpty()) add("برچسب مطابق: ${result.matchedTags.joinToString("، ")}")
+            }
+            Text(
+                text = "تطبیق: ${causes.joinToString(" · ").ifBlank { "فیلترهای انتخاب‌شده" }}",
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                color = Gold,
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = if (result.entry.labels.isEmpty()) "برچسبی ثبت نشده" else "برچسب‌ها: ${result.entry.labels.joinToString("، ")}",
+                modifier = Modifier.padding(horizontal = 10.dp),
+                color = Muted,
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            TextButton(onClick = onEditLabels, modifier = Modifier.padding(start = 4.dp)) {
+                Text("اصلاح برچسب‌ها")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchOptionDialog(
+    title: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit
+) {
+    var query by remember(title) { mutableStateOf("") }
+    val visibleOptions = if (query.isBlank()) options else options.filter {
+        it.second.contains(query, ignoreCase = true)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            if (options.isEmpty()) {
+                Text("موردی برای انتخاب وجود ندارد.")
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (options.size > 8) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            label = { Text("جست‌وجوی گزینه‌ها") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    LazyColumn(modifier = Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(visibleOptions, key = { it.first }) { option ->
+                            OutlinedButton(
+                                onClick = { onSelect(option.first) },
+                                modifier = Modifier.fillMaxWidth(),
+                                border = if (option.first == selected) BorderStroke(2.dp, Mint) else null
+                            ) {
+                                Text(option.second, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("بستن") } },
+        containerColor = Panel,
+        titleContentColor = Paper,
+        textContentColor = Paper
+    )
+}
+
+@Composable
+private fun EditLabelsDialog(
+    entry: MediaEntry,
+    onDismiss: () -> Unit,
+    onSave: (Map<String, String?>) -> Unit
+) {
+    var corrections by remember(entry.uri, entry.labels) {
+        mutableStateOf<Map<String, String?>>(entry.labels.associateWith { it })
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("اصلاح برچسب‌ها") },
+        text = {
+            if (entry.labels.isEmpty()) {
+                Text("برای این فایل برچسبی ثبت نشده است.")
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(entry.labels, key = { it }) { label ->
+                        var value by remember(entry.uri, label) { mutableStateOf(label) }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = value,
+                                onValueChange = {
+                                    value = it
+                                    corrections = corrections + (label to it)
+                                },
+                                label = { Text("برچسب") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    corrections = corrections + (label to if (corrections[label] == null) label else null)
+                                }
+                            ) {
+                                Text(if (corrections[label] == null) "بازگردانی" else "حذف")
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(corrections) },
+                enabled = entry.labels.isNotEmpty()
+            ) { Text("ذخیره") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("لغو") } },
         containerColor = Panel,
         titleContentColor = Paper,

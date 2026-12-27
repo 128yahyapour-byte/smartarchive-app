@@ -74,3 +74,51 @@ data class PersonFacesPage(
     val faces: List<PersonFace>,
     val hasMore: Boolean
 )
+
+
+
+data class SearchCriteria(
+    val query: String = "",
+    val personId: Long? = null,
+    val label: String? = null,
+    val dateKey: String = "all",
+    val dateFrom: Long? = null,
+    val dateUntil: Long? = null,
+    val mediaType: String = "all"
+)
+
+data class SearchPersonOption(
+    val id: Long,
+    val name: String,
+    val mediaCount: Int
+)
+
+data class SearchLabelOption(
+    val label: String,
+    val mediaCount: Int
+)
+
+data class SearchDateOption(
+    val key: String,
+    val label: String,
+    val fromInclusive: Long?,
+    val untilExclusive: Long?
+)
+
+data class SearchOptions(
+    val people: List<SearchPersonOption> = emptyList(),
+    val labels: List<SearchLabelOption> = emptyList(),
+    val dates: List<SearchDateOption> = emptyList()
+)
+
+data class SearchMediaResult(
+    val entry: MediaEntry,
+    val matchedTags: List<String>,
+    val matchedPeople: List<String>,
+    val matchedByFileName: Boolean
+)
+
+data class SearchMediaPage(
+    val results: List<SearchMediaResult>,
+    val hasMore: Boolean
+)
