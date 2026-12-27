@@ -6,8 +6,8 @@ A local-first photo and video archive built for Android TV, including the Netbox
 
 - D-pad-first gallery grouped by month, progressively paged for large libraries, with full-screen photo/video details and simple collections.
 - Browse media granted through Android's media library permission and folders explicitly selected from internal or USB storage.
-- Local face detection and image labels using bundled ML Kit models; no model download or account is required at runtime.
-- Resumable indexing plus low-memory AI batches of up to four media items per worker, scheduled with WorkManager. The work queue persists across process death and device reboot and is resumed by Android when background work is allowed.
+- Local face detection and image labels using bundled ML Kit models; no model download or account is required at runtime. Each thumbnail is capped at 640×480, and face detection and labeling run sequentially to bound peak memory.
+- Resumable indexing plus low-memory AI batches of up to four media items per worker, scheduled as regular background WorkManager work. The queue persists across process death and device reboot and resumes when Android's scheduler allows it.
 - Original media is read-only; metadata, labels, and collections are stored in the app's private SQLite database.
 
 Face detection counts faces; it does not identify people. The default image-labeling model provides general object/scene labels, not guaranteed perfect classifications. Video files are catalogued and playable; their thumbnail is analyzed as a representative frame in this milestone.

@@ -10,7 +10,6 @@ import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
-import com.google.mlkit.vision.label.ImageLabel
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import java.io.IOException
@@ -23,6 +22,17 @@ class MediaAnalyzer(private val context: Context) {
         val uri = Uri.parse(uriString)
         val bitmap = loadSmallBitmap(uri, isVideo)
             ?: return Result(faceCount = 0, labels = emptyList())
+        return try {
+            Result(
+                faceCount = detectFaces(bitmap),
+                labels = labelImage(bitmap)
+            )
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun detectFaces(bitmap: Bitmap): Int {
         val detector = FaceDetection.getClient(
             FaceDetectorOptions.Builder()
                 .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
@@ -31,27 +41,27 @@ class MediaAnalyzer(private val context: Context) {
                 .setMinFaceSize(0.08f)
                 .build()
         )
+        return try {
+            Tasks.await(detector.process(InputImage.fromBitmap(bitmap, 0)), 45, TimeUnit.SECONDS).size
+        } finally {
+            detector.close()
+        }
+    }
+
+    private fun labelImage(bitmap: Bitmap): List<Pair<String, Float>> {
         val labeler = ImageLabeling.getClient(
             ImageLabelerOptions.Builder()
                 .setConfidenceThreshold(0.50f)
+                .setMaxResultCount(8)
                 .build()
         )
-
-        try {
-            val image = InputImage.fromBitmap(bitmap, 0)
-            val faces = Tasks.await(detector.process(image), 45, TimeUnit.SECONDS)
-            val labels: List<ImageLabel> = Tasks.await(labeler.process(image), 45, TimeUnit.SECONDS)
-            return Result(
-                faceCount = faces.size,
-                labels = labels
-                    .sortedByDescending { it.confidence }
-                    .take(8)
-                    .map { it.text to it.confidence }
-            )
+        return try {
+            Tasks.await(labeler.process(InputImage.fromBitmap(bitmap, 0)), 45, TimeUnit.SECONDS)
+                .sortedByDescending { it.confidence }
+                .take(8)
+                .map { it.text to it.confidence }
         } finally {
-            detector.close()
             labeler.close()
-            bitmap.recycle()
         }
     }
 
@@ -76,7 +86,7 @@ class MediaAnalyzer(private val context: Context) {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
         var sampleSize = 1
-        while (bounds.outWidth / sampleSize > 960 || bounds.outHeight / sampleSize > 720) {
+        while (bounds.outWidth / sampleSize > 640 || bounds.outHeight / sampleSize > 480) {
             sampleSize *= 2
         }
         val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
