@@ -32,8 +32,16 @@ class ArchiveWorker(
                         val item = database.nextUnanalyzed() ?: break
                         analysisStep = true
                         try {
-                            val result = MediaAnalyzer(applicationContext).analyze(item.uri, item.isVideo)
-                            database.markAnalyzed(item.uri, result.faceCount, result.labels)
+                            val result = MediaAnalyzer(applicationContext).analyze(
+                                item.uri,
+                                item.isVideo,
+                                includeLabels = !item.analyzed
+                            )
+                            if (item.analyzed) {
+                                database.markFacesIndexed(item.uri, result.faces)
+                            } else {
+                                database.markAnalyzed(item.uri, result.faces, result.labels)
+                            }
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: SecurityException) {

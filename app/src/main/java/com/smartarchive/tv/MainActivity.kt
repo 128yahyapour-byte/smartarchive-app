@@ -72,7 +72,14 @@ class MainActivity : ComponentActivity() {
                     onCreateCollection = viewModel::createCollection,
                     onAddToCollection = viewModel::addToCollection,
                     onLoadMoreMedia = viewModel::loadMoreMedia,
-                    loadCollection = viewModel::mediaInCollection
+                    loadCollection = viewModel::mediaInCollection,
+                    onLoadMorePeople = viewModel::loadMorePeople,
+                    loadPersonFaces = viewModel::personFaces,
+                    onRenamePerson = viewModel::renamePerson,
+                    onMergePeople = viewModel::mergePeople,
+                    onSplitFaces = viewModel::splitFaces,
+                    onMoveFaces = viewModel::moveFaces,
+                    onReviewFaces = viewModel::reviewFaces
                 )
             }
         }

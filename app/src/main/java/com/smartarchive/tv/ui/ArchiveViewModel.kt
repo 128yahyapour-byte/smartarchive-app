@@ -12,6 +12,8 @@ import com.smartarchive.tv.data.ArchiveCounts
 import com.smartarchive.tv.data.ArchiveDatabase
 import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.MediaPage
+import com.smartarchive.tv.data.PersonCluster
+import com.smartarchive.tv.data.PersonFacesPage
 import com.smartarchive.tv.processing.ArchiveScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +25,9 @@ data class ArchiveUiState(
     val media: List<MediaEntry> = emptyList(),
     val mediaHasMore: Boolean = false,
     val collections: List<ArchiveCollection> = emptyList(),
+    val people: List<PersonCluster> = emptyList(),
+    val peopleHasMore: Boolean = false,
+    val peopleRevision: Int = 0,
     val counts: ArchiveCounts = ArchiveCounts(0, 0, 0),
     val message: String = ""
 )
@@ -37,11 +42,15 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             val loadedCount = if (resetMedia) 0 else _state.value.media.size
             val page = database.mediaPage(limit = loadedCount.coerceAtLeast(MEDIA_PAGE_SIZE))
             val collections = database.collections()
+            val currentPeopleCount = if (resetMedia) 0 else _state.value.people.size
+            val peoplePage = database.peoplePage(limit = currentPeopleCount.coerceAtLeast(PEOPLE_PAGE_SIZE))
             val counts = database.counts()
             _state.value = _state.value.copy(
                 media = page.entries,
                 mediaHasMore = page.hasMore,
                 collections = collections,
+                people = peoplePage.people,
+                peopleHasMore = peoplePage.hasMore,
                 counts = counts
             )
         }
@@ -54,6 +63,46 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             _state.value = current.copy(
                 media = current.media + page.entries,
                 mediaHasMore = page.hasMore
+            )
+        }
+    }
+
+    suspend fun loadMorePeople() = withContext(Dispatchers.IO) {
+        val current = _state.value
+        if (current.peopleHasMore) {
+            val page = database.peoplePage(offset = current.people.size, limit = PEOPLE_PAGE_SIZE)
+            _state.value = current.copy(
+                people = current.people + page.people,
+                peopleHasMore = page.hasMore
+            )
+        }
+    }
+
+    suspend fun personFaces(personId: Long, offset: Int): PersonFacesPage = withContext(Dispatchers.IO) {
+        database.personFacesPage(personId, offset)
+    }
+
+    fun renamePerson(personId: Long, name: String) = updatePeople { database.renamePerson(personId, name) }
+
+    fun mergePeople(sourcePersonId: Long, targetPersonId: Long) =
+        updatePeople { database.mergePeople(sourcePersonId, targetPersonId) }
+
+    fun splitFaces(faceIds: List<Long>) = updatePeople { database.splitFaces(faceIds) }
+
+    fun moveFaces(faceIds: List<Long>, targetPersonId: Long) =
+        updatePeople { database.moveFaces(faceIds, targetPersonId) }
+
+    fun reviewFaces(faceIds: List<Long>) = updatePeople { database.reviewFaces(faceIds) }
+
+    private fun updatePeople(update: () -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            update()
+            val current = _state.value
+            val page = database.peoplePage(limit = current.people.size.coerceAtLeast(PEOPLE_PAGE_SIZE))
+            _state.value = current.copy(
+                people = page.people,
+                peopleHasMore = page.hasMore,
+                peopleRevision = current.peopleRevision + 1
             )
         }
     }
@@ -105,6 +154,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     companion object {
         const val MEDIA_PAGE_SIZE = 200
+        const val PEOPLE_PAGE_SIZE = 200
     }
 
     override fun onCleared() {

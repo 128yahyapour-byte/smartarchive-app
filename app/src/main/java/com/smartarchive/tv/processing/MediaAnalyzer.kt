@@ -12,27 +12,28 @@ import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
+import com.smartarchive.tv.data.DetectedFace
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class MediaAnalyzer(private val context: Context) {
-    data class Result(val faceCount: Int, val labels: List<Pair<String, Float>>)
+    data class Result(val faces: List<DetectedFace>, val labels: List<Pair<String, Float>>)
 
-    fun analyze(uriString: String, isVideo: Boolean): Result {
+    fun analyze(uriString: String, isVideo: Boolean, includeLabels: Boolean = true): Result {
         val uri = Uri.parse(uriString)
         val bitmap = loadSmallBitmap(uri, isVideo)
-            ?: return Result(faceCount = 0, labels = emptyList())
+            ?: return Result(faces = emptyList(), labels = emptyList())
         return try {
             Result(
-                faceCount = detectFaces(bitmap),
-                labels = labelImage(bitmap)
+                faces = detectFaces(bitmap),
+                labels = if (includeLabels) labelImage(bitmap) else emptyList()
             )
         } finally {
             bitmap.recycle()
         }
     }
 
-    private fun detectFaces(bitmap: Bitmap): Int {
+    private fun detectFaces(bitmap: Bitmap): List<DetectedFace> {
         val detector = FaceDetection.getClient(
             FaceDetectorOptions.Builder()
                 .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
@@ -42,7 +43,15 @@ class MediaAnalyzer(private val context: Context) {
                 .build()
         )
         return try {
-            Tasks.await(detector.process(InputImage.fromBitmap(bitmap, 0)), 45, TimeUnit.SECONDS).size
+            Tasks.await(detector.process(InputImage.fromBitmap(bitmap, 0)), 45, TimeUnit.SECONDS)
+                .mapNotNull { face ->
+                    val bounds = face.boundingBox
+                    val left = bounds.left.coerceIn(0, bitmap.width).toFloat() / bitmap.width
+                    val top = bounds.top.coerceIn(0, bitmap.height).toFloat() / bitmap.height
+                    val right = bounds.right.coerceIn(0, bitmap.width).toFloat() / bitmap.width
+                    val bottom = bounds.bottom.coerceIn(0, bitmap.height).toFloat() / bitmap.height
+                    if (right > left && bottom > top) DetectedFace(left, top, right, bottom) else null
+                }
         } finally {
             detector.close()
         }

@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -79,6 +80,9 @@ import com.smartarchive.tv.data.ArchiveCollection
 import com.smartarchive.tv.data.ArchiveCounts
 import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.MediaPage
+import com.smartarchive.tv.data.PersonCluster
+import com.smartarchive.tv.data.PersonFace
+import com.smartarchive.tv.data.PersonFacesPage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -128,9 +132,18 @@ fun ArchiveScreen(
     onCreateCollection: (String) -> Unit,
     onAddToCollection: (Long, String) -> Unit,
     onLoadMoreMedia: suspend () -> Unit,
-    loadCollection: suspend (Long, Int) -> MediaPage
+    loadCollection: suspend (Long, Int) -> MediaPage,
+    onLoadMorePeople: suspend () -> Unit,
+    loadPersonFaces: suspend (Long, Int) -> PersonFacesPage,
+    onRenamePerson: (Long, String) -> Unit,
+    onMergePeople: (Long, Long) -> Unit,
+    onSplitFaces: (List<Long>) -> Unit,
+    onMoveFaces: (List<Long>, Long) -> Unit,
+    onReviewFaces: (List<Long>) -> Unit
 ) {
     var showCollections by remember { mutableStateOf(false) }
+    var showPeople by remember { mutableStateOf(false) }
+    var currentPerson by remember { mutableStateOf<PersonCluster?>(null) }
     var currentCollection by remember { mutableStateOf<ArchiveCollection?>(null) }
     var collectionMedia by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
     var collectionHasMore by remember { mutableStateOf(false) }
@@ -154,8 +167,12 @@ fun ArchiveScreen(
             collectionHasMore = page.hasMore
         }
     }
-    BackHandler(enabled = currentCollection != null && selectedMedia == null) {
+    LaunchedEffect(state.peopleRevision, currentPerson?.id) {
+        if (currentPerson != null && state.people.none { it.id == currentPerson?.id }) currentPerson = null
+    }
+    BackHandler(enabled = (currentCollection != null || currentPerson != null) && selectedMedia == null) {
         currentCollection = null
+        currentPerson = null
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = Ink) {
@@ -204,13 +221,23 @@ fun ArchiveScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionButton("گالری", selected = !showCollections, onClick = {
+                SectionButton("گالری", selected = !showCollections && !showPeople, onClick = {
                     showCollections = false
+                    showPeople = false
+                    currentPerson = null
                     currentCollection = null
                 })
                 SectionButton("مجموعه‌ها", selected = showCollections, onClick = {
                     showCollections = true
+                    showPeople = false
+                    currentPerson = null
                     currentCollection = null
+                })
+                SectionButton("افراد", selected = showPeople, onClick = {
+                    showPeople = true
+                    showCollections = false
+                    currentCollection = null
+                    currentPerson = null
                 })
                 if (showCollections && currentCollection == null) {
                     Button(onClick = { showCreateCollection = true }) { Text("مجموعهٔ جدید") }
@@ -219,38 +246,62 @@ fun ArchiveScreen(
                     OutlinedButton(onClick = { currentCollection = null }) { Text("بازگشت به مجموعه‌ها") }
                     Text(currentCollection?.name.orEmpty(), color = Paper, fontSize = 20.sp, modifier = Modifier.align(Alignment.CenterVertically))
                 }
+                if (showPeople && currentPerson != null) {
+                    OutlinedButton(onClick = { currentPerson = null }) { Text("بازگشت به افراد") }
+                }
             }
 
-            if (state.media.isEmpty()) {
-                EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
-            } else if (showCollections && currentCollection == null) {
-                CollectionsView(
+            when {
+                showPeople && currentPerson != null -> {
+                    val person = state.people.firstOrNull { it.id == currentPerson?.id } ?: currentPerson!!
+                    PersonDetailView(
+                        person = person,
+                        people = state.people,
+                        revision = state.peopleRevision,
+                        loadFaces = loadPersonFaces,
+                        onBack = { currentPerson = null },
+                        onRename = onRenamePerson,
+                        onMerge = onMergePeople,
+                        onSplit = onSplitFaces,
+                        onMove = onMoveFaces,
+                        onReview = onReviewFaces
+                    )
+                }
+                showPeople -> PeopleView(
+                    people = state.people,
+                    hasMore = state.peopleHasMore,
+                    onLoadMore = onLoadMorePeople,
+                    onSelect = { currentPerson = it }
+                )
+                state.media.isEmpty() -> EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
+                showCollections && currentCollection == null -> CollectionsView(
                     collections = state.collections,
                     onSelect = { collection -> currentCollection = collection }
                 )
-            } else {
-                val media = if (currentCollection != null) collectionMedia else state.media
-                if (media.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("این مجموعه هنوز عکسی ندارد", color = Muted, fontSize = 22.sp)
+                else -> {
+                    val media = if (currentCollection != null) collectionMedia else state.media
+                    if (media.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("این مجموعه هنوز عکسی ندارد", color = Muted, fontSize = 22.sp)
+                        }
+                    } else {
+                        val collectionId = currentCollection?.id
+                        MediaTimeline(
+                            media = media,
+                            hasMore = if (collectionId == null) state.mediaHasMore else collectionHasMore,
+                            listKey = collectionId,
+                            onLoadMore = {
+                                if (collectionId == null) {
+                                    onLoadMoreMedia()
+                                } else {
+                                    val page = loadCollection(collectionId, collectionMedia.size)
+                                    collectionMedia = collectionMedia + page.entries
+                                    collectionHasMore = page.hasMore
+                                }
+                            },
+                            onOpen = { selectedMedia = it }
+                        )
                     }
-                } else {
-                    val collectionId = currentCollection?.id
-                    MediaTimeline(
-                        media = media,
-                        hasMore = if (collectionId == null) state.mediaHasMore else collectionHasMore,
-                        listKey = collectionId,
-                        onLoadMore = {
-                            if (collectionId == null) {
-                                onLoadMoreMedia()
-                            } else {
-                                val page = loadCollection(collectionId, collectionMedia.size)
-                                collectionMedia = collectionMedia + page.entries
-                                collectionHasMore = page.hasMore
-                            }
-                        },
-                        onOpen = { selectedMedia = it }
-                    )
                 }
             }
         }
@@ -655,4 +706,347 @@ private fun formatBytes(size: Long): String = when {
     size >= 1_000_000L -> "%.1f مگابایت".format(Locale.ROOT, size / 1_000_000.0)
     size >= 1_000L -> "%.0f کیلوبایت".format(Locale.ROOT, size / 1_000.0)
     else -> "$size بایت"
+}
+
+
+
+@Composable
+private fun PeopleView(
+    people: List<PersonCluster>,
+    hasMore: Boolean,
+    onLoadMore: suspend () -> Unit,
+    onSelect: (PersonCluster) -> Unit
+) {
+    val gridState = rememberLazyGridState()
+    LaunchedEffect(gridState, people.size, hasMore) {
+        if (!hasMore) return@LaunchedEffect
+        snapshotFlow {
+            val layout = gridState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to layout.totalItemsCount
+        }.filter { (lastVisible, totalItems) -> totalItems > 0 && lastVisible >= totalItems - 5 }
+            .collect { onLoadMore() }
+    }
+
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Surface(color = Panel, shape = RoundedCornerShape(12.dp)) {
+            Text(
+                "تشخیص چهره انجام می‌شود، اما هویت افراد خودکار شناسایی نمی‌شود. چهره‌های تازه برای نام‌گذاری یا ادغام در انتظار بازبینی‌اند.",
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                color = Muted,
+                fontSize = 16.sp
+            )
+        }
+        if (people.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("هنوز چهره‌ای برای بازبینی پیدا نشده است", color = Muted, fontSize = 22.sp)
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(4),
+                state = gridState,
+                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(people, key = { it.id }) { person ->
+                    FocusCard(onClick = { onSelect(person) }, modifier = Modifier.fillMaxWidth().height(204.dp)) {
+                        Column {
+                            if (person.preview != null) {
+                                FaceThumbnail(person.preview, Modifier.fillMaxWidth().height(128.dp))
+                            } else {
+                                Box(Modifier.fillMaxWidth().height(128.dp).background(Raised))
+                            }
+                            Text(
+                                text = person.name.ifBlank { "گروه بی‌نام #${person.id}" },
+                                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp),
+                                color = Paper,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${person.faceCount} چهره · ${person.reviewCount} نیازمند بازبینی",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                color = if (person.reviewCount > 0) Gold else Muted,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PersonDetailView(
+    person: PersonCluster,
+    people: List<PersonCluster>,
+    revision: Int,
+    loadFaces: suspend (Long, Int) -> PersonFacesPage,
+    onBack: () -> Unit,
+    onRename: (Long, String) -> Unit,
+    onMerge: (Long, Long) -> Unit,
+    onSplit: (List<Long>) -> Unit,
+    onMove: (List<Long>, Long) -> Unit,
+    onReview: (List<Long>) -> Unit
+) {
+    var faces by remember(person.id) { mutableStateOf<List<PersonFace>>(emptyList()) }
+    var hasMore by remember(person.id) { mutableStateOf(false) }
+    var selectedFaceIds by remember(person.id) { mutableStateOf<Set<Long>>(emptySet()) }
+    var showRename by remember(person.id) { mutableStateOf(false) }
+    var targetAction by remember(person.id) { mutableStateOf<String?>(null) }
+    var loadingMore by remember(person.id) { mutableStateOf(false) }
+    val gridState = rememberLazyGridState()
+
+    LaunchedEffect(person.id, revision) {
+        val page = loadFaces(person.id, 0)
+        faces = page.faces
+        hasMore = page.hasMore
+        selectedFaceIds = emptySet()
+        gridState.scrollToItem(0)
+    }
+    LaunchedEffect(gridState, person.id, faces.size, hasMore) {
+        if (!hasMore) return@LaunchedEffect
+        snapshotFlow {
+            val layout = gridState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to layout.totalItemsCount
+        }.filter { (lastVisible, totalItems) -> totalItems > 0 && lastVisible >= totalItems - 5 }
+            .collect {
+                if (!loadingMore) {
+                    loadingMore = true
+                    try {
+                        val page = loadFaces(person.id, faces.size)
+                        faces = faces + page.faces
+                        hasMore = page.hasMore
+                    } finally {
+                        loadingMore = false
+                    }
+                }
+            }
+    }
+
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    person.name.ifBlank { "گروه بی‌نام #${person.id}" },
+                    color = Paper,
+                    fontSize = 25.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text("${person.faceCount} چهره · ${person.reviewCount} نیازمند بازبینی", color = Muted, fontSize = 16.sp)
+            }
+            Text("${selectedFaceIds.size} انتخاب‌شده", color = Mint, fontSize = 17.sp)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(onClick = { showRename = true }) { Text("نام‌گذاری") }
+            OutlinedButton(onClick = { targetAction = "merge" }, enabled = people.any { it.id != person.id }) {
+                Text("ادغام کل گروه")
+            }
+            OutlinedButton(onClick = { onSplit(selectedFaceIds.toList()) }, enabled = selectedFaceIds.isNotEmpty()) {
+                Text("جداکردن انتخاب‌ها")
+            }
+            OutlinedButton(onClick = { targetAction = "move" }, enabled = selectedFaceIds.isNotEmpty() && people.any { it.id != person.id }) {
+                Text("انتقال انتخاب‌ها")
+            }
+            OutlinedButton(onClick = { onReview(selectedFaceIds.toList()) }, enabled = selectedFaceIds.isNotEmpty()) {
+                Text("تأیید انتخاب‌ها")
+            }
+            TextButton(onClick = { selectedFaceIds = faces.map { it.id }.toSet() }, enabled = faces.isNotEmpty()) {
+                Text("انتخاب همه")
+            }
+            TextButton(onClick = { selectedFaceIds = emptySet() }, enabled = selectedFaceIds.isNotEmpty()) {
+                Text("پاک‌کردن انتخاب")
+            }
+        }
+        if (faces.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("چهره‌ای در این گروه نیست", color = Muted, fontSize = 20.sp)
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(4),
+                state = gridState,
+                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(faces, key = { it.id }) { face ->
+                    FaceSelectionCard(
+                        face = face,
+                        selected = face.id in selectedFaceIds,
+                        needsReview = !face.reviewed || person.name.isBlank(),
+                        onClick = {
+                            selectedFaceIds = if (face.id in selectedFaceIds) selectedFaceIds - face.id else selectedFaceIds + face.id
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showRename) {
+        RenamePersonDialog(
+            initialName = person.name,
+            onDismiss = { showRename = false },
+            onRename = { name ->
+                onRename(person.id, name)
+                showRename = false
+            }
+        )
+    }
+
+    targetAction?.let { action ->
+        val targets = people.filter { it.id != person.id }
+        AlertDialog(
+            onDismissRequest = { targetAction = null },
+            title = { Text(if (action == "merge") "ادغام در کدام گروه؟" else "انتقال به کدام گروه؟") },
+            text = {
+                if (targets.isEmpty()) {
+                    Text("گروه دیگری برای انتخاب وجود ندارد.")
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(targets, key = { it.id }) { target ->
+                            OutlinedButton(
+                                onClick = {
+                                    if (action == "merge") {
+                                        onMerge(person.id, target.id)
+                                        onBack()
+                                    } else {
+                                        onMove(selectedFaceIds.toList(), target.id)
+                                        selectedFaceIds = emptySet()
+                                    }
+                                    targetAction = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(target.name.ifBlank { "گروه بی‌نام #${target.id}" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { targetAction = null }) { Text("لغو") } },
+            containerColor = Panel,
+            titleContentColor = Paper,
+            textContentColor = Paper
+        )
+    }
+}
+
+@Composable
+private fun FaceSelectionCard(
+    face: PersonFace,
+    selected: Boolean,
+    needsReview: Boolean,
+    onClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().height(184.dp).onFocusChanged { focused = it.isFocused },
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Panel),
+        border = if (selected || focused) BorderStroke(3.dp, Mint) else BorderStroke(1.dp, Color(0xFF29434D)),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (focused) 7.dp else 1.dp)
+    ) {
+        Column {
+            FaceThumbnail(face, Modifier.fillMaxWidth().height(112.dp))
+            Text(
+                text = face.mediaName,
+                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp),
+                color = Paper,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = when {
+                    selected -> "انتخاب‌شده"
+                    needsReview -> "نیازمند بازبینی"
+                    else -> "بازبینی‌شده"
+                },
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                color = if (needsReview) Gold else Mint,
+                fontSize = 12.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun FaceThumbnail(face: PersonFace, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(initialValue = null, face.mediaUri, face.left, face.top, face.right, face.bottom) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val source = context.contentResolver.loadThumbnail(Uri.parse(face.mediaUri), Size(640, 480), null)
+                val left = (face.left * source.width).toInt().coerceIn(0, source.width - 1)
+                val top = (face.top * source.height).toInt().coerceIn(0, source.height - 1)
+                val right = (face.right * source.width).toInt().coerceIn(left + 1, source.width)
+                val bottom = (face.bottom * source.height).toInt().coerceIn(top + 1, source.height)
+                val extraX = ((right - left) * 0.18f).toInt()
+                val extraY = ((bottom - top) * 0.18f).toInt()
+                val cropLeft = (left - extraX).coerceAtLeast(0)
+                val cropTop = (top - extraY).coerceAtLeast(0)
+                val cropRight = (right + extraX).coerceAtMost(source.width)
+                val cropBottom = (bottom + extraY).coerceAtMost(source.height)
+                Bitmap.createBitmap(source, cropLeft, cropTop, cropRight - cropLeft, cropBottom - cropTop)
+            }.getOrNull()
+        }
+    }
+    Box(modifier = modifier.background(Raised), contentAlignment = Alignment.Center) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap!!.asImageBitmap(),
+                contentDescription = face.mediaName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text("چهره", color = Muted, fontSize = 16.sp)
+        }
+    }
+}
+
+@Composable
+private fun RenamePersonDialog(
+    initialName: String,
+    onDismiss: () -> Unit,
+    onRename: (String) -> Unit
+) {
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("نام‌گذاری فرد") },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("نام فرد") },
+                singleLine = true
+            )
+        },
+        confirmButton = { TextButton(onClick = { onRename(name) }, enabled = name.isNotBlank()) { Text("ذخیره") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("لغو") } },
+        containerColor = Panel,
+        titleContentColor = Paper,
+        textContentColor = Paper
+    )
 }
