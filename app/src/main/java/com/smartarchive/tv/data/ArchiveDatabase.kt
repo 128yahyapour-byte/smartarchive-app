@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
+import java.util.GregorianCalendar
 import java.util.Locale
 
 class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 3) {
@@ -617,7 +618,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
 
     private fun searchDateOptions(): List<SearchDateOption> {
         val now = System.currentTimeMillis()
-        val calendar = Calendar.getInstance()
+        val calendar = GregorianCalendar().apply { timeInMillis = now }
         val yearStart = (calendar.clone() as Calendar).apply {
             set(Calendar.MONTH, Calendar.JANUARY)
             set(Calendar.DAY_OF_MONTH, 1)
@@ -640,7 +641,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                     val parts = cursor.getString(0)?.split('-') ?: continue
                     val year = parts.getOrNull(0)?.toIntOrNull() ?: continue
                     val month = parts.getOrNull(1)?.toIntOrNull() ?: continue
-                    val start = Calendar.getInstance().apply {
+                    val start = GregorianCalendar().apply {
                         clear()
                         set(year, month - 1, 1, 0, 0, 0)
                     }
@@ -704,10 +705,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             buildList {
                 while (cursor.moveToNext()) {
                     val entry = cursor.toMediaEntry()
-                    val matchedTags = when {
-                        criteria.label != null -> entry.labels.filter { it.equals(criteria.label, ignoreCase = true) }
-                        query.isNotEmpty() -> entry.labels.filter { it.contains(query, ignoreCase = true) }
-                        else -> emptyList()
+                    val matchedTags = entry.labels.filter { label ->
+                        (criteria.label != null && label.equals(criteria.label, ignoreCase = true)) ||
+                            (query.isNotEmpty() && label.contains(query, ignoreCase = true))
                     }
                     add(
                         SearchMediaResult(
