@@ -81,6 +81,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.smartarchive.tv.data.ArchiveCollection
 import com.smartarchive.tv.data.ArchiveCounts
+import com.smartarchive.tv.data.ArrangePreviewPage
+import com.smartarchive.tv.data.ArrangeRules
+import com.smartarchive.tv.data.ArrangeUiState
 import com.smartarchive.tv.data.BackupSelectionPage
 import com.smartarchive.tv.data.BackupState
 import com.smartarchive.tv.data.DuplicateCleanupEligibility
@@ -220,7 +223,12 @@ fun ArchiveScreen(
     onRefreshPlaces: () -> Unit,
     onSetScreensaverEnabled: (Boolean) -> Unit,
     onSetScreensaverCollection: (Long?) -> Unit,
-    onToggleMediaSensitive: (String, Boolean) -> Unit
+    onToggleMediaSensitive: (String, Boolean) -> Unit,
+    arrangeState: ArrangeUiState,
+    onBuildArrangePlan: (ArrangeRules) -> Unit,
+    onDiscardArrangePlan: (Long) -> Unit,
+    onOpenArrange: () -> Unit,
+    loadArrangePreview: suspend (Long, Int) -> ArrangePreviewPage
 ) {
     var showCollections by remember { mutableStateOf(false) }
     var showPeople by remember { mutableStateOf(false) }
@@ -230,6 +238,7 @@ fun ArchiveScreen(
     var showBackup by remember { mutableStateOf(false) }
     var showPlaces by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showArrange by remember { mutableStateOf(false) }
     var slideshowSource by remember { mutableStateOf<SlideshowSource?>(null) }
     var currentPerson by remember { mutableStateOf<PersonCluster?>(null) }
     var currentCollection by remember { mutableStateOf<ArchiveCollection?>(null) }
@@ -327,7 +336,7 @@ fun ArchiveScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && !showSettings, onClick = {
+                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && !showSettings && !showArrange, onClick = {
                     showCollections = false
                     showPeople = false
                     showSearch = false
@@ -336,6 +345,7 @@ fun ArchiveScreen(
                     showBackup = false
                     showPlaces = false
                     showSettings = false
+                    showArrange = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -348,6 +358,7 @@ fun ArchiveScreen(
                     showBackup = false
                     showPlaces = false
                     showSettings = false
+                    showArrange = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -360,6 +371,7 @@ fun ArchiveScreen(
                     showBackup = false
                     showPlaces = false
                     showSettings = false
+                    showArrange = false
                     currentCollection = null
                     currentPerson = null
                 })
@@ -372,6 +384,7 @@ fun ArchiveScreen(
                     showBackup = false
                     showPlaces = false
                     showSettings = false
+                    showArrange = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -384,6 +397,7 @@ fun ArchiveScreen(
                     showBackup = false
                     showPlaces = false
                     showSettings = false
+                    showArrange = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -396,6 +410,7 @@ fun ArchiveScreen(
                     showBackup = false
                     showPlaces = false
                     showSettings = false
+                    showArrange = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -408,6 +423,7 @@ fun ArchiveScreen(
                     showCollections = false
                     showPlaces = false
                     showSettings = false
+                    showArrange = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -420,11 +436,26 @@ fun ArchiveScreen(
                     showPeople = false
                     showCollections = false
                     showSettings = false
+                    showArrange = false
                     currentPerson = null
                     currentCollection = null
                 })
                 SectionButton("تنظیمات", selected = showSettings, onClick = {
                     showSettings = true
+                    showPlaces = false
+                    showBackup = false
+                    showSimilarMedia = false
+                    showVideoScenes = false
+                    showSearch = false
+                    showPeople = false
+                    showCollections = false
+                    showArrange = false
+                    currentPerson = null
+                    currentCollection = null
+                })
+                SectionButton("چینش", selected = showArrange, onClick = {
+                    showArrange = true
+                    showSettings = false
                     showPlaces = false
                     showBackup = false
                     showSimilarMedia = false
@@ -538,6 +569,14 @@ fun ArchiveScreen(
                     collections = state.collections,
                     onSetEnabled = onSetScreensaverEnabled,
                     onSetCollection = onSetScreensaverCollection
+                )
+                showArrange -> ArrangeView(
+                    state = arrangeState,
+                    treeSources = state.treeSources,
+                    onBuild = onBuildArrangePlan,
+                    onDiscard = onDiscardArrangePlan,
+                    loadPreview = loadArrangePreview,
+                    onOpened = onOpenArrange
                 )
                 state.media.isEmpty() -> EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
                 showCollections && currentCollection == null -> CollectionsView(

@@ -10,6 +10,10 @@ import androidx.lifecycle.viewModelScope
 import com.smartarchive.tv.data.ArchiveCollection
 import com.smartarchive.tv.data.ArchiveCounts
 import com.smartarchive.tv.data.ArchiveDatabase
+import com.smartarchive.tv.data.ArrangeFolder
+import com.smartarchive.tv.data.ArrangePreviewPage
+import com.smartarchive.tv.data.ArrangeRules
+import com.smartarchive.tv.data.ArrangeUiState
 import com.smartarchive.tv.data.BackupSelectionPage
 import com.smartarchive.tv.data.BackupState
 import com.smartarchive.tv.data.DuplicateCleanupEligibility
@@ -36,6 +40,7 @@ import com.smartarchive.tv.data.VideoScenePage
 import com.smartarchive.tv.data.VideoSceneProgress
 import com.smartarchive.tv.data.VideoSceneVideosPage
 import com.smartarchive.tv.processing.ArchiveScheduler
+import com.smartarchive.tv.processing.ArrangePlanner
 import com.smartarchive.tv.processing.BackupRestore
 import com.smartarchive.tv.processing.BackupScheduler
 import com.smartarchive.tv.processing.DuplicateCleanup
@@ -73,6 +78,7 @@ data class ArchiveUiState(
     val sensitiveUris: Set<String> = emptySet(),
     val duplicateCleanup: DuplicateCleanupState = DuplicateCleanupState(),
     val duplicateEligibilityRevision: Int = 0,
+    val treeSources: List<Pair<String, String>> = emptyList(),
     val counts: ArchiveCounts = ArchiveCounts(0, 0, 0),
     val message: String = ""
 )
@@ -97,6 +103,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             val placeProgress = database.placeProgress()
             val screensaverEnabled = database.screensaverEnabled()
             val screensaverCollectionId = database.screensaverCollectionId()
+            val treeSources = database.folderSources()
             val counts = database.counts()
             _state.value = _state.value.copy(
                 media = page.entries,
@@ -112,6 +119,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 sensitiveUris = database.sensitiveUris().toSet(),
                 screensaverEnabled = screensaverEnabled,
                 screensaverCollectionId = screensaverCollectionId,
+                treeSources = treeSources,
                 counts = counts
             )
         }
@@ -509,6 +517,80 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private val _arrangeState = MutableStateFlow(ArrangeUiState())
+    val arrangeState: StateFlow<ArrangeUiState> = _arrangeState
+
+    fun refreshArrangePlans() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val plans = database.arrangePlans()
+            _arrangeState.value = _arrangeState.value.copy(
+                plans = plans,
+                revision = _arrangeState.value.revision + 1
+            )
+        }
+    }
+
+    fun buildArrangePlan(rules: ArrangeRules) {
+        if (_arrangeState.value.building) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val scopeLabel = rules.scopeSourceUri?.let { uri ->
+                database.folderSources().firstOrNull { it.first == uri }?.second ?: "منبع انتخاب‌شده"
+            } ?: "همهٔ منابع درختی"
+            val total = database.arrangeCandidateCount(rules.scopeSourceUri)
+            _arrangeState.value = _arrangeState.value.copy(
+                building = true, buildDone = 0, buildTotal = total, buildError = ""
+            )
+            val planId = database.createArrangePlan(
+                rules.scopeSourceUri, scopeLabel, rules.suffixTag, rules.suffixPlace
+            )
+            try {
+                val counters = HashMap<String, Int>()
+                var offset = 0
+                while (true) {
+                    val page = database.arrangeSourcePage(rules.scopeSourceUri, offset, ARRANGE_PAGE)
+                    if (page.isEmpty()) break
+                    val rows = ArrangePlanner.assign(page, rules, counters)
+                    if (rows.isNotEmpty()) database.addArrangePlanItems(planId, rows)
+                    offset += page.size
+                    _arrangeState.value = _arrangeState.value.copy(buildDone = offset)
+                }
+                val folders = counters.entries
+                    .sortedBy { it.key }
+                    .flatMap { (base, count) ->
+                        val folderCount =
+                            (count + ArrangePlanner.MAX_FILES_PER_FOLDER - 1) / ArrangePlanner.MAX_FILES_PER_FOLDER
+                        (1..folderCount).map { index ->
+                            val portion = if (index < folderCount) {
+                                ArrangePlanner.MAX_FILES_PER_FOLDER
+                            } else {
+                                count - (folderCount - 1) * ArrangePlanner.MAX_FILES_PER_FOLDER
+                            }
+                            ArrangeFolder(ArrangePlanner.folderName(base, index), portion)
+                        }
+                    }
+                database.finishArrangePlan(planId, folders, counters.values.sum())
+                refreshArrangePlans()
+            } catch (error: Exception) {
+                _arrangeState.value = _arrangeState.value.copy(
+                    buildError = error.message ?: "ساخت پیش‌نمایش انجام نشد"
+                )
+            } finally {
+                _arrangeState.value = _arrangeState.value.copy(building = false)
+            }
+        }
+    }
+
+    fun discardArrangePlan(planId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.discardArrangePlan(planId)
+            refreshArrangePlans()
+        }
+    }
+
+    suspend fun arrangePreview(planId: Long, offset: Int): ArrangePreviewPage = withContext(Dispatchers.IO) {
+        database.arrangePreviewPage(planId, offset, ARRANGE_PREVIEW_PAGE)
+    }
+
     fun setBackupDestination(treeUri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             database.setBackupDestination(treeUri.toString())
@@ -605,6 +687,8 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         const val MEDIA_PAGE_SIZE = 200
         const val PEOPLE_PAGE_SIZE = 200
         const val SEARCH_PAGE_SIZE = 48
+        const val ARRANGE_PAGE = 500
+        const val ARRANGE_PREVIEW_PAGE = 60
     }
 
     override fun onCleared() {

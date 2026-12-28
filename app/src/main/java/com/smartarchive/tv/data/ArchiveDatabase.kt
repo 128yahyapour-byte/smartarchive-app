@@ -10,7 +10,7 @@ import java.util.Date
 import java.util.GregorianCalendar
 import java.util.Locale
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 9) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 10) {
     private data class ExistingFace(
         val id: Long,
         val left: Float,
@@ -118,6 +118,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         createBackupTables(db)
         createPlaceTables(db)
         createSlideshowTables(db)
+        createArrangeTables(db)
         db.execSQL("PRAGMA foreign_keys=ON")
     }
 
@@ -133,6 +134,44 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         if (oldVersion < 7) createPlaceTables(db)
         if (oldVersion < 8) createSlideshowTables(db)
         if (oldVersion < 9) createScreensaverTables(db)
+        if (oldVersion < 10) createArrangeTables(db)
+    }
+
+    private fun createArrangeTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS arrange_plans (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_ms INTEGER NOT NULL,
+                scope_source TEXT NOT NULL DEFAULT '',
+                scope_label TEXT NOT NULL DEFAULT '',
+                suffix_tag INTEGER NOT NULL DEFAULT 1,
+                suffix_place INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'building',
+                file_count INTEGER NOT NULL DEFAULT 0,
+                folder_count INTEGER NOT NULL DEFAULT 0
+            )""".trimIndent()
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS arrange_plan_items (
+                plan_id INTEGER NOT NULL,
+                media_uri TEXT NOT NULL,
+                origin_dir TEXT NOT NULL DEFAULT '',
+                folder_position INTEGER NOT NULL DEFAULT 1,
+                target_folder TEXT NOT NULL,
+                PRIMARY KEY(plan_id, media_uri)
+            )""".trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS arrange_items_plan_idx ON arrange_plan_items(plan_id, folder_position)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS arrange_items_group_idx ON arrange_plan_items(plan_id, origin_dir, target_folder)")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS arrange_folders (
+                plan_id INTEGER NOT NULL,
+                position INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                file_count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(plan_id, position)
+            )""".trimIndent()
+        )
     }
 
     private fun createScreensaverTables(db: SQLiteDatabase) {
@@ -2654,6 +2693,201 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
 
     private fun scalar(sql: String): Int = readableDatabase.rawQuery(sql, null).use {
         if (it.moveToFirst()) it.getInt(0) else 0
+    }
+
+    fun arrangeCandidateCount(scopeSource: String?): Int {
+        val (where, args) = arrangeScopeFilter(scopeSource)
+        return readableDatabase.rawQuery("SELECT COUNT(*) FROM media m WHERE $where", args)
+            .use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+    }
+
+    fun arrangeSourcePage(scopeSource: String?, offset: Int, limit: Int): List<ArrangeCandidate> {
+        val (where, args) = arrangeScopeFilter(scopeSource)
+        return readableDatabase.rawQuery(
+            """SELECT m.uri, m.source, m.date_taken, m.mime_type,
+                (SELECT t.label FROM tags t WHERE t.media_uri=m.uri ORDER BY t.confidence DESC, t.label LIMIT 1),
+                p.name
+                FROM media m LEFT JOIN places p ON p.id=m.place_id
+                WHERE $where
+                ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
+            args + arrayOf(limit.toString(), offset.coerceAtLeast(0).toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(
+                        ArrangeCandidate(
+                            uri = cursor.getString(0),
+                            sourceTreeUri = cursor.getString(1) ?: "",
+                            dateTaken = cursor.getLong(2),
+                            mimeType = cursor.getString(3) ?: "",
+                            dominantTag = cursor.getString(4) ?: "",
+                            placeName = cursor.getString(5) ?: ""
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun arrangeScopeFilter(scopeSource: String?): Pair<String, Array<String>> {
+        return if (scopeSource.isNullOrBlank()) {
+            "m.sensitive=0 AND EXISTS (SELECT 1 FROM sources s WHERE s.kind='tree' AND s.uri=m.source)" to emptyArray()
+        } else {
+            "m.sensitive=0 AND m.source=? AND EXISTS (SELECT 1 FROM sources s WHERE s.kind='tree' AND s.uri=m.source)" to
+                arrayOf(scopeSource)
+        }
+    }
+
+    fun createArrangePlan(scopeSource: String?, scopeLabel: String, suffixTag: Boolean, suffixPlace: Boolean): Long =
+        writableDatabase.insert(
+            "arrange_plans",
+            null,
+            ContentValues().apply {
+                put("created_ms", System.currentTimeMillis())
+                put("scope_source", scopeSource ?: "")
+                put("scope_label", scopeLabel)
+                put("suffix_tag", if (suffixTag) 1 else 0)
+                put("suffix_place", if (suffixPlace) 1 else 0)
+                put("status", "building")
+            }
+        )
+
+    fun addArrangePlanItems(planId: Long, items: List<ArrangeItemRow>) {
+        if (items.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            items.forEach { item ->
+                db.insertWithOnConflict(
+                    "arrange_plan_items",
+                    null,
+                    ContentValues().apply {
+                        put("plan_id", planId)
+                        put("media_uri", item.mediaUri)
+                        put("origin_dir", item.originDir)
+                        put("folder_position", item.folderPosition)
+                        put("target_folder", item.targetFolder)
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun finishArrangePlan(planId: Long, folders: List<ArrangeFolder>, fileCount: Int) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("arrange_folders", "plan_id=?", arrayOf(planId.toString()))
+            folders.forEachIndexed { index, folder ->
+                db.insertWithOnConflict(
+                    "arrange_folders",
+                    null,
+                    ContentValues().apply {
+                        put("plan_id", planId)
+                        put("position", index + 1)
+                        put("name", folder.name)
+                        put("file_count", folder.fileCount)
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.update(
+                "arrange_plans",
+                ContentValues().apply {
+                    put("status", "preview")
+                    put("file_count", fileCount)
+                    put("folder_count", folders.size)
+                },
+                "id=?",
+                arrayOf(planId.toString())
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun discardArrangePlan(planId: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("arrange_plan_items", "plan_id=?", arrayOf(planId.toString()))
+            db.delete("arrange_folders", "plan_id=?", arrayOf(planId.toString()))
+            db.delete("arrange_plans", "id=?", arrayOf(planId.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun arrangePlans(): List<ArrangePlanRow> = readableDatabase.rawQuery(
+        """SELECT id, created_ms, status, scope_label, file_count, folder_count
+            FROM arrange_plans ORDER BY id DESC LIMIT 10""",
+        null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(
+                    ArrangePlanRow(
+                        id = cursor.getLong(0),
+                        createdMs = cursor.getLong(1),
+                        status = cursor.getString(2),
+                        scopeLabel = cursor.getString(3),
+                        fileCount = cursor.getInt(4),
+                        folderCount = cursor.getInt(5)
+                    )
+                )
+            }
+        }
+    }
+
+    fun pendingBuildingArrangePlan(): ArrangePlanRow? = arrangePlans().firstOrNull { it.status == "building" }
+
+    fun arrangePreviewPage(planId: Long, offset: Int, limit: Int): ArrangePreviewPage {
+        val safeLimit = limit.coerceAtLeast(1)
+        val rows = readableDatabase.rawQuery(
+            """SELECT origin_dir, target_folder, COUNT(*) FROM arrange_plan_items
+                WHERE plan_id=? GROUP BY origin_dir, target_folder
+                ORDER BY target_folder ASC, origin_dir ASC LIMIT ? OFFSET ?""",
+            arrayOf(planId.toString(), (safeLimit + 1).toString(), offset.coerceAtLeast(0).toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(
+                        ArrangePreviewRow(
+                            originDir = cursor.getString(0) ?: "",
+                            targetFolder = cursor.getString(1) ?: "",
+                            fileCount = cursor.getInt(2)
+                        )
+                    )
+                }
+            }
+        }
+        return ArrangePreviewPage(
+            rows = rows.take(safeLimit),
+            hasMore = rows.size > safeLimit,
+            totalFiles = readableDatabase.rawQuery(
+                "SELECT COUNT(*) FROM arrange_plan_items WHERE plan_id=?",
+                arrayOf(planId.toString())
+            ).use { if (it.moveToFirst()) it.getInt(0) else 0 },
+            totalFolders = readableDatabase.rawQuery(
+                "SELECT COUNT(*) FROM arrange_folders WHERE plan_id=?",
+                arrayOf(planId.toString())
+            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        )
+    }
+
+    fun arrangeFolders(planId: Long): List<ArrangeFolder> = readableDatabase.rawQuery(
+        "SELECT name, file_count FROM arrange_folders WHERE plan_id=? ORDER BY position",
+        arrayOf(planId.toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(ArrangeFolder(cursor.getString(0), cursor.getInt(1)))
+        }
     }
 
     private fun android.database.Cursor.toMediaEntry(): MediaEntry {

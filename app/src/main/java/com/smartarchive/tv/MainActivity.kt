@@ -202,7 +202,12 @@ class MainActivity : ComponentActivity() {
                     onRefreshPlaces = viewModel::refreshPlaceProgress,
                     onSetScreensaverEnabled = viewModel::setScreensaverEnabled,
                     onSetScreensaverCollection = viewModel::setScreensaverCollection,
-                    onToggleMediaSensitive = viewModel::toggleMediaSensitive
+                    onToggleMediaSensitive = viewModel::toggleMediaSensitive,
+                    arrangeState = viewModel.arrangeState.collectAsState().value,
+                    onBuildArrangePlan = viewModel::buildArrangePlan,
+                    onDiscardArrangePlan = viewModel::discardArrangePlan,
+                    onOpenArrange = viewModel::refreshArrangePlans,
+                    loadArrangePreview = viewModel::arrangePreview
                 )
             }
         }
