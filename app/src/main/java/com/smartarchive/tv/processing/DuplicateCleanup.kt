@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import com.smartarchive.tv.data.ArchiveDatabase
+import com.smartarchive.tv.data.DuplicateCleanupEligibility
 import com.smartarchive.tv.data.DuplicateCleanupFile
 import com.smartarchive.tv.data.DuplicateCleanupPlan
 import com.smartarchive.tv.data.DuplicateCleanupResult
@@ -18,6 +19,16 @@ import java.util.UUID
 import java.util.concurrent.CancellationException
 
 object DuplicateCleanup {
+    fun checkEligibility(context: Context, entry: MediaEntry): DuplicateCleanupEligibility = try {
+        ensureDeletableDocument(context, Uri.parse(entry.uri), entry.name)
+        DuplicateCleanupEligibility(canDelete = true)
+    } catch (error: Exception) {
+        DuplicateCleanupEligibility(
+            canDelete = false,
+            reason = error.message ?: "امکان حذف امن این فایل بررسی نشد"
+        )
+    }
+
     fun prepareBackup(
         context: Context,
         database: ArchiveDatabase,
@@ -153,7 +164,7 @@ object DuplicateCleanup {
 
     private fun ensureDeletableDocument(context: Context, uri: Uri, name: String) {
         if (!DocumentsContract.isDocumentUri(context, uri)) {
-            throw IOException("$name از منبعی است که DocumentsContract نمی‌تواند حذف کند؛ فقط فایل‌های پوشهٔ USB را انتخاب کن")
+            throw IOException("این URI سند SAF نیست و از این مسیر قابل حذف نیست")
         }
         val hasWriteGrant = context.contentResolver.persistedUriPermissions.any { permission ->
             if (!permission.isWritePermission || permission.uri.scheme != uri.scheme || permission.uri.authority != uri.authority) {
@@ -167,7 +178,7 @@ object DuplicateCleanup {
             }
         }
         if (!hasWriteGrant) {
-            throw IOException("برای ${name} اجازهٔ نوشتن ثبت نشده است؛ پوشهٔ منبع را دوباره با دکمهٔ افزودن پوشه یا USB انتخاب کن")
+            throw IOException("دسترسی نوشتن پایدار برای منبع ثبت نشده است؛ پوشه را دوباره انتخاب کن تا دسترسی نوشتن ثبت شود")
         }
         val flags = context.contentResolver.query(
             uri,
@@ -178,13 +189,13 @@ object DuplicateCleanup {
         )?.use { cursor ->
             val flagsColumn = cursor.getColumnIndex(Document.COLUMN_FLAGS)
             if (!cursor.moveToFirst() || flagsColumn < 0 || cursor.isNull(flagsColumn)) {
-                throw IOException("وضعیت حذف ${name} از ارائه‌دهندهٔ فایل خوانده نشد")
+                throw IOException("ارائه‌دهنده وضعیت حذف این فایل را اعلام نکرد")
             }
             cursor.getInt(flagsColumn)
-        } ?: throw IOException("منبع ${name} در دسترس نیست")
+        } ?: throw IOException("منبع در دسترس نیست یا دسترسی آن لغو شده است")
 
         if ((flags and Document.FLAG_SUPPORTS_DELETE) == 0) {
-            throw IOException("منبع اجازهٔ حذف ${name} را نمی‌دهد")
+            throw IOException("ارائه‌دهنده حذف این فایل را پشتیبانی نمی‌کند")
         }
     }
 

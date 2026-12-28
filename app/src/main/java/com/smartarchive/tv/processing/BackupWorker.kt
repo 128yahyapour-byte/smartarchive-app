@@ -51,12 +51,11 @@ class BackupWorker(
     private fun startRun(database: ArchiveDatabase) {
         val destTreeUri = database.backupDestination()
         if (destTreeUri.isBlank()) throw IOException("اول مقصد پشتیبان را روی درایو انتخاب کن")
-        val media = allMedia(database)
         val mediaTotal = database.backupSelectionCount()
-        val thumbTotal = media.size
+        val thumbTotal = database.mediaCount()
         database.beginBackupRun(destTreeUri, mediaTotal, thumbTotal)
         prepareFolders(database)
-        writeCatalog(database, media)
+        writeCatalog(database)
         val pendingThumbs = database.pendingBackupQueueCount("thumb")
         database.setBackupPhase(
             if (pendingThumbs > 0) "thumbnails" else "media",
@@ -68,7 +67,7 @@ class BackupWorker(
         when (database.backupState().phase) {
             "preparing" -> {
                 prepareFolders(database)
-                writeCatalog(database, allMedia(database))
+                writeCatalog(database)
                 val pendingThumbs = database.pendingBackupQueueCount("thumb")
                 database.setBackupPhase(
                     if (pendingThumbs > 0) "thumbnails" else "media",
@@ -76,7 +75,7 @@ class BackupWorker(
                 )
             }
             "catalog" -> {
-                writeCatalog(database, allMedia(database))
+                writeCatalog(database)
                 val pendingThumbs = database.pendingBackupQueueCount("thumb")
                 database.setBackupPhase(
                     if (pendingThumbs > 0) "thumbnails" else "media",
@@ -142,42 +141,49 @@ class BackupWorker(
         database.setBackupDir(dir.documentUri.toString())
     }
 
-    private fun writeCatalog(database: ArchiveDatabase, media: List<CatalogMedia>) {
+    private fun writeCatalog(database: ArchiveDatabase) {
         database.setBackupPhase("catalog", "خروجی فهرست آرشیو و برچسب‌ها")
         val dir = backupFolder(database)
         val catalogDir = dir.findOrCreateFolder("catalog")
 
-        val mediaJson = buildString {
-            append("[")
-            media.forEachIndexed { index, item ->
-                if (index > 0) append(",")
-                append(
-                    """{"uri":${jsonString(item.entry.uri)},"name":${jsonString(item.entry.name)},${'"'}mime":${jsonString(item.entry.mimeType)},"date_taken":${item.entry.dateTaken},"duration_ms":${item.entry.durationMs},"size_bytes":${item.entry.sizeBytes},"width":${item.entry.width},"height":${item.entry.height},"source":${jsonString(item.entry.source)},"face_count":${item.entry.faceCount},"analyzed":${item.entry.analyzed}}"""
-                )
-            }
-            append("]")
-        }
-        val tagsJson = buildString {
-            append("[")
+        val mediaSize = streamJsonFile(catalogDir, "media.json") { emit ->
+            var offset = 0
             var first = true
-            media.forEach { item ->
-                item.tags.forEach { (label, confidence) ->
-                    if (!first) append(",")
+            while (true) {
+                val page = database.catalogPage(offset, CATALOG_PAGE)
+                if (page.isEmpty()) break
+                page.forEach { item ->
+                    if (!first) emit(",")
                     first = false
-                    append(
-                        """{"media_uri":${jsonString(item.entry.uri)},"label":${jsonString(label)},"confidence":$confidence}"""
+                    emit(
+                        """{"uri":${jsonString(item.entry.uri)},"name":${jsonString(item.entry.name)},${'"'}mime":${jsonString(item.entry.mimeType)},"date_taken":${item.entry.dateTaken},"duration_ms":${item.entry.durationMs},"size_bytes":${item.entry.sizeBytes},"width":${item.entry.width},"height":${item.entry.height},"source":${jsonString(item.entry.source)},"face_count":${item.entry.faceCount},"analyzed":${item.entry.analyzed}}"""
                     )
                 }
+                offset += page.size
             }
-            append("]")
+        }
+        val tagsSize = streamJsonFile(catalogDir, "tags.json") { emit ->
+            var offset = 0
+            var first = true
+            while (true) {
+                val page = database.catalogPage(offset, CATALOG_PAGE)
+                if (page.isEmpty()) break
+                page.forEach { item ->
+                    item.tags.forEach { (label, confidence) ->
+                        if (!first) emit(",")
+                        first = false
+                        emit(
+                            """{"media_uri":${jsonString(item.entry.uri)},"label":${jsonString(label)},"confidence":$confidence}"""
+                        )
+                    }
+                }
+                offset += page.size
+            }
         }
 
-        val written = mutableMapOf<String, Pair<Long, Long>>()
-        written["media.json"] = Pair(writeJson(catalogDir, "media.json", mediaJson), mediaJson.toByteArray(Charsets.UTF_8).size.toLong())
-        written["tags.json"] = Pair(writeJson(catalogDir, "tags.json", tagsJson), tagsJson.toByteArray(Charsets.UTF_8).size.toLong())
-
         database.deleteBackupManifestKind("catalog")
-        written.forEach { (name, sizes) ->
+        val catalogSizes = mapOf("media.json" to mediaSize, "tags.json" to tagsSize)
+        catalogSizes.forEach { (name, size) ->
             val child = catalogDir.child(name) ?: throw IOException("فایل $name روی درایو نیست")
             database.insertBackupManifestItem(
                 BackupManifestItem(
@@ -186,7 +192,7 @@ class BackupWorker(
                     mediaUri = "",
                     fileName = name,
                     mimeType = "application/json",
-                    sizeBytes = sizes.first,
+                    sizeBytes = size,
                     sha256 = sha256Of(applicationContext.contentResolver.openInputStream(child.uri)) ?: "",
                     verified = false
                 )
@@ -194,19 +200,31 @@ class BackupWorker(
         }
     }
 
-    private fun writeJson(dir: TreeFolder, name: String, json: String): Long {
-        val bytes = json.toByteArray(Charsets.UTF_8)
-        val child = dir.writeFile("application/json", name) { resolver, target ->
+    /**
+     * فایل JSON را بدون نگه‌داشتن کل متن در حافظه، صفحه‌به‌صفحه روی درایو می‌نویسد؛
+     * برای آرشیوهای چند ده هزار فایلی لازم است.
+     */
+    private fun streamJsonFile(dir: TreeFolder, name: String, block: ((String) -> Unit) -> Unit): Long {
+        var size = 0L
+        dir.writeFile("application/json", name) { resolver, target ->
             resolver.openOutputStream(target, "w")?.use { output ->
-                output.write(bytes)
-                output.flush()
+                val buffered = java.io.BufferedOutputStream(output, 64 * 1024)
+                val emit: (String) -> Unit = { piece ->
+                    val bytes = piece.toByteArray(Charsets.UTF_8)
+                    buffered.write(bytes)
+                    size += bytes.size
+                }
+                emit("[")
+                block(emit)
+                emit("]")
+                buffered.flush()
             } ?: throw IOException("نوشتن $name روی درایو انجام نشد")
-            bytes.size.toLong()
+            0L
         }
-        if (child.sizeBytes != bytes.size.toLong()) {
+        if (size <= 0L) {
             throw IOException("نوشتن $name ناقص ماند")
         }
-        return bytes.size.toLong()
+        return size
     }
 
     private fun processThumbBatch(database: ArchiveDatabase) {
@@ -330,43 +348,47 @@ class BackupWorker(
 
     private fun writeManifest(database: ArchiveDatabase) {
         val dir = backupFolder(database)
-        val items = database.allBackupManifestItems()
-        val mediaItems = items.filter { it.kind == "media" }
-        val thumbItems = items.filter { it.kind == "thumb" }
-        val catalogItems = items.filter { it.kind == "catalog" }
         val state = database.backupState()
-        val json = buildString {
-            append("{")
-            append("\"app\":\"smart-archive-tv\",\"version\":1,")
-            append("\"created_ms\":${System.currentTimeMillis()},")
-            append("\"counts\":{\"media\":${mediaItems.size},\"thumbnails\":${thumbItems.size}},")
-            append("\"verify\":{\"checked\":${state.verifiedFiles + state.failedFiles},\"ok\":${state.verifiedFiles},\"failed\":${state.failedFiles}},")
-            append("\"media\":[")
-            mediaItems.forEachIndexed { index, item ->
-                if (index > 0) append(",")
-                append(
-                    """{"name":${jsonString(item.fileName)},"uri":${jsonString(item.mediaUri)},"mime":${jsonString(item.mimeType)},"path":${jsonString(item.path)},"size_bytes":${item.sizeBytes},"sha256":${jsonString(item.sha256)}}"""
-                )
+        streamJsonFile(dir, "manifest.json") { emit ->
+            emit("{\"app\":\"smart-archive-tv\",\"version\":1,")
+            emit("\"created_ms\":${System.currentTimeMillis()},")
+            emit("\"counts\":{\"media\":${database.backupManifestCount("media")},\"thumbnails\":${database.backupManifestCount("thumb")}},")
+            emit("\"verify\":{\"checked\":${state.verifiedFiles + state.failedFiles},\"ok\":${state.verifiedFiles},\"failed\":${state.failedFiles}},")
+            emitSection(database, emit, "media", "media") { item ->
+                """{"name":${jsonString(item.fileName)},"uri":${jsonString(item.mediaUri)},"mime":${jsonString(item.mimeType)},"path":${jsonString(item.path)},"size_bytes":${item.sizeBytes},"sha256":${jsonString(item.sha256)}}"""
             }
-            append("],")
-            append("\"thumbnails\":[")
-            thumbItems.forEachIndexed { index, item ->
-                if (index > 0) append(",")
-                append(
-                    """{"uri":${jsonString(item.mediaUri)},"path":${jsonString(item.path)},"sha256":${jsonString(item.sha256)}}"""
-                )
+            emit(",")
+            emitSection(database, emit, "thumbnails", "thumb") { item ->
+                """{"uri":${jsonString(item.mediaUri)},"path":${jsonString(item.path)},"sha256":${jsonString(item.sha256)}}"""
             }
-            append("],")
-            append("\"catalog\":[")
-            catalogItems.forEachIndexed { index, item ->
-                if (index > 0) append(",")
-                append(
-                    """{"path":${jsonString(item.path)},"size_bytes":${item.sizeBytes},"sha256":${jsonString(item.sha256)}}"""
-                )
+            emit(",")
+            emitSection(database, emit, "catalog", "catalog") { item ->
+                """{"path":${jsonString(item.path)},"size_bytes":${item.sizeBytes},"sha256":${jsonString(item.sha256)}}"""
             }
-            append("]}")
         }
-        writeJson(dir, "manifest.json", json)
+    }
+
+    private fun emitSection(
+        database: ArchiveDatabase,
+        emit: (String) -> Unit,
+        fieldName: String,
+        kind: String,
+        toJson: (BackupManifestItem) -> String
+    ) {
+        emit("\"$fieldName\":[")
+        var offset = 0
+        var first = true
+        while (true) {
+            val page = database.backupManifestPage(kind, offset, MANIFEST_PAGE)
+            if (page.isEmpty()) break
+            page.forEach { item ->
+                if (!first) emit(",")
+                first = false
+                emit(toJson(item))
+            }
+            offset += page.size
+        }
+        emit("]")
     }
 
     private fun finishRun(database: ArchiveDatabase, cancelled: Boolean) {
@@ -422,24 +444,9 @@ class BackupWorker(
         private const val MEDIA_BATCH = 3
         private const val THUMB_BATCH = 24
         private const val VERIFY_BATCH = 60
+        private const val CATALOG_PAGE = 200
+        private const val MANIFEST_PAGE = 300
     }
-}
-
-internal class CatalogMedia(
-    val entry: com.smartarchive.tv.data.MediaEntry,
-    val tags: List<Pair<String, Float>>
-)
-
-private fun allMedia(database: ArchiveDatabase): List<CatalogMedia> {
-    val result = mutableListOf<CatalogMedia>()
-    var offset = 0
-    while (true) {
-        val page = database.mediaPage(offset = offset, limit = 200)
-        result += page.entries.map { entry -> CatalogMedia(entry, database.tagsForMedia(entry.uri)) }
-        if (!page.hasMore) break
-        offset += page.entries.size
-    }
-    return result
 }
 
 internal fun jsonString(value: String): String = buildString {

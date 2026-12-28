@@ -162,6 +162,8 @@ class MainActivity : ComponentActivity() {
                     similarityProgress = state.similarityProgress,
                     loadSimilarMediaGroups = viewModel::similarMediaGroups,
                     duplicateCleanup = state.duplicateCleanup,
+                    duplicateEligibilityRevision = state.duplicateEligibilityRevision,
+                    checkDuplicateCleanupEligibility = viewModel::checkDuplicateCleanupEligibility,
                     onPickDuplicateBackupDestination = { onPicked ->
                         duplicateCleanupDestPending.value = onPicked
                         duplicateCleanupDestLauncher.launch(null)
@@ -204,6 +206,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.invalidateDuplicateCleanupEligibility()
     }
 
     private fun mediaPermissions(): Array<String> = when {

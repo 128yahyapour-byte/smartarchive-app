@@ -1907,6 +1907,60 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         }
     }
 
+    fun mediaCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM media",
+        null
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    /**
+     * یک صفحهٔ کوچک از فهرست آرشیو با برچسب‌ها؛ برای نوشتن جریانیِ کاتالوگ به‌کار
+     * می‌رود تا کل آرشیوِ چند ده هزار فایلی هرگز یک‌جا در حافظه نباشد.
+     */
+    fun catalogPage(offset: Int, limit: Int): List<CatalogMedia> {
+        val safeLimit = limit.coerceAtLeast(1)
+        return readableDatabase.rawQuery(
+            """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
+                m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
+                COALESCE(GROUP_CONCAT(t.label || ':' || t.confidence, '|'), ''), m.faces_indexed
+                FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
+                GROUP BY m.uri ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
+            arrayOf(safeLimit.toString(), offset.coerceAtLeast(0).toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val entry = cursor.toMediaEntry()
+                    val tags = cursor.getString(12).takeIf { it.isNotBlank() }
+                        ?.split('|')
+                        ?.mapNotNull { part ->
+                            val pieces = part.split(':', limit = 2)
+                            if (pieces.size == 2) {
+                                val label = pieces[0]
+                                val confidence = pieces[1].toFloatOrNull() ?: return@mapNotNull null
+                                label to confidence
+                            } else null
+                        }
+                        .orEmpty()
+                    add(CatalogMedia(entry, tags))
+                }
+            }
+        }
+    }
+
+    fun backupManifestPage(kind: String, offset: Int, limit: Int): List<BackupManifestItem> = readableDatabase.rawQuery(
+        """SELECT path, kind, media_uri, file_name, mime_type, size_bytes, sha256, verified
+            FROM backup_manifest WHERE kind=? ORDER BY path LIMIT ? OFFSET ?""",
+        arrayOf(kind, limit.toString(), offset.coerceAtLeast(0).toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(cursor.toBackupManifestItem())
+        }
+    }
+
+    fun backupManifestCount(kind: String): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM backup_manifest WHERE kind=?",
+        arrayOf(kind)
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
     fun insertBackupManifestItem(item: BackupManifestItem) {
         writableDatabase.insertWithOnConflict(
             "backup_manifest",

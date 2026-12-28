@@ -12,6 +12,7 @@ import com.smartarchive.tv.data.ArchiveCounts
 import com.smartarchive.tv.data.ArchiveDatabase
 import com.smartarchive.tv.data.BackupSelectionPage
 import com.smartarchive.tv.data.BackupState
+import com.smartarchive.tv.data.DuplicateCleanupEligibility
 import com.smartarchive.tv.data.DuplicateCleanupState
 import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.MediaPage
@@ -71,6 +72,7 @@ data class ArchiveUiState(
     val screensaverCollectionId: Long? = null,
     val sensitiveUris: Set<String> = emptySet(),
     val duplicateCleanup: DuplicateCleanupState = DuplicateCleanupState(),
+    val duplicateEligibilityRevision: Int = 0,
     val counts: ArchiveCounts = ArchiveCounts(0, 0, 0),
     val message: String = ""
 )
@@ -241,6 +243,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeId)
             val label = treeId.substringAfterLast(':').ifBlank { "پوشهٔ انتخاب‌شده" }
             database.addFolderSource(treeUri.toString(), label, rootUri.toString())
+            invalidateDuplicateCleanupEligibility()
             ArchiveScheduler.schedule(getApplication())
             refresh()
         }
@@ -274,6 +277,19 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     suspend fun similarMediaGroups(offset: Int): SimilarMediaGroupsPage = withContext(Dispatchers.IO) {
         database.similarMediaGroupsPage(offset)
+    }
+
+    suspend fun checkDuplicateCleanupEligibility(
+        entries: List<MediaEntry>
+    ): Map<String, DuplicateCleanupEligibility> = withContext(Dispatchers.IO) {
+        entries.distinctBy { it.uri }.associate { entry ->
+            entry.uri to DuplicateCleanup.checkEligibility(getApplication(), entry)
+        }
+    }
+
+    fun invalidateDuplicateCleanupEligibility() {
+        val current = _state.value
+        _state.value = current.copy(duplicateEligibilityRevision = current.duplicateEligibilityRevision + 1)
     }
 
     fun prepareDuplicateCleanup(entries: List<MediaEntry>, destinationTreeUri: Uri) {

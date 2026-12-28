@@ -35,3 +35,9 @@ data class DuplicateCleanupState(
     val isBusy: Boolean
         get() = phase == "backing_up" || phase == "deleting"
 }
+
+
+data class DuplicateCleanupEligibility(
+    val canDelete: Boolean?,
+    val reason: String = ""
+)

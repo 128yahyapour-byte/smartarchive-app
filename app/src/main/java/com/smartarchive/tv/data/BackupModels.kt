@@ -1,5 +1,10 @@
 package com.smartarchive.tv.data
 
+data class CatalogMedia(
+    val entry: MediaEntry,
+    val tags: List<Pair<String, Float>>
+)
+
 data class BackupState(
     val phase: String = "idle",
     val destTreeUri: String = "",

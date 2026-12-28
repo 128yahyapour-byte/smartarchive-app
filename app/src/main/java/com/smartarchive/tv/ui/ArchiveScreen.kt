@@ -83,6 +83,7 @@ import com.smartarchive.tv.data.ArchiveCollection
 import com.smartarchive.tv.data.ArchiveCounts
 import com.smartarchive.tv.data.BackupSelectionPage
 import com.smartarchive.tv.data.BackupState
+import com.smartarchive.tv.data.DuplicateCleanupEligibility
 import com.smartarchive.tv.data.DuplicateCleanupState
 import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.MediaPage
@@ -185,6 +186,8 @@ fun ArchiveScreen(
     similarityProgress: SimilarityProgress,
     loadSimilarMediaGroups: suspend (Int) -> SimilarMediaGroupsPage,
     duplicateCleanup: DuplicateCleanupState,
+    duplicateEligibilityRevision: Int,
+    checkDuplicateCleanupEligibility: suspend (List<MediaEntry>) -> Map<String, DuplicateCleanupEligibility>,
     onPickDuplicateBackupDestination: ((Uri) -> Unit) -> Unit,
     onPrepareDuplicateCleanup: (List<MediaEntry>, Uri) -> Unit,
     onConfirmDuplicateCleanup: () -> Unit,
@@ -494,6 +497,8 @@ fun ArchiveScreen(
                     progress = similarityProgress,
                     loadGroups = loadSimilarMediaGroups,
                     duplicateCleanup = duplicateCleanup,
+                    eligibilityRevision = duplicateEligibilityRevision,
+                    checkEligibility = checkDuplicateCleanupEligibility,
                     onPickBackupDestination = onPickDuplicateBackupDestination,
                     onPrepareCleanup = onPrepareDuplicateCleanup,
                     onConfirmCleanup = onConfirmDuplicateCleanup,
@@ -2001,6 +2006,8 @@ private fun SimilarMediaView(
     progress: SimilarityProgress,
     loadGroups: suspend (Int) -> SimilarMediaGroupsPage,
     duplicateCleanup: DuplicateCleanupState,
+    eligibilityRevision: Int,
+    checkEligibility: suspend (List<MediaEntry>) -> Map<String, DuplicateCleanupEligibility>,
     onPickBackupDestination: ((Uri) -> Unit) -> Unit,
     onPrepareCleanup: (List<MediaEntry>, Uri) -> Unit,
     onConfirmCleanup: () -> Unit,
@@ -2012,11 +2019,17 @@ private fun SimilarMediaView(
     var hasMore by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val selectedEntries = groups.flatMap { it.items }
+    var deletionEligibility by remember { mutableStateOf<Map<String, DuplicateCleanupEligibility>>(emptyMap()) }
+    var lastEligibilityRevision by remember { mutableStateOf<Int?>(null) }
+    val groupEntries = groups.flatMap { it.items }
         .map { it.media }
         .distinctBy { it.uri }
-        .filter { it.uri in selectedUris }
+    val groupUris = groupEntries.map { it.uri }
+    val selectedEntries = groupEntries.filter { it.uri in selectedUris }
     val selectedBytes = selectedEntries.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+    val canPrepareCleanup = selectedEntries.isNotEmpty() &&
+        selectedEntries.all { deletionEligibility[it.uri]?.canDelete == true } &&
+        duplicateCleanup.phase == "idle"
 
     fun canMarkRedundant(uri: String): Boolean = groups.none { group ->
         val groupUris = group.items.mapTo(mutableSetOf()) { it.media.uri }
@@ -2033,6 +2046,44 @@ private fun SimilarMediaView(
             }
         }
         return safeSelection
+    }
+
+    LaunchedEffect(groupUris, eligibilityRevision) {
+        val currentUris = groupUris.toSet()
+        val revisionChanged = lastEligibilityRevision != eligibilityRevision
+        val retained = if (revisionChanged) {
+            emptyMap()
+        } else {
+            deletionEligibility.filterKeys { it in currentUris }
+        }
+        val entriesToCheck = if (revisionChanged) {
+            groupEntries
+        } else {
+            groupEntries.filter { it.uri !in retained }
+        }
+        deletionEligibility = retained + entriesToCheck.associate { entry ->
+            entry.uri to DuplicateCleanupEligibility(canDelete = null, reason = "در حال بررسی…")
+        }
+        if (entriesToCheck.isNotEmpty()) {
+            val checked = try {
+                checkEligibility(entriesToCheck)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                entriesToCheck.associate { entry ->
+                    entry.uri to DuplicateCleanupEligibility(
+                        canDelete = false,
+                        reason = error.message ?: "بررسی امکان حذف انجام نشد"
+                    )
+                }
+            }
+            deletionEligibility = deletionEligibility + checked
+        }
+        val updatedEligibility = deletionEligibility
+        selectedUris = selectedUris.filterTo(mutableSetOf()) { uri ->
+            uri in currentUris && updatedEligibility[uri]?.canDelete == true
+        }
+        lastEligibilityRevision = eligibilityRevision
     }
 
     LaunchedEffect(progress.totalMedia, progress.indexedMedia, progress.totalScenes, progress.indexedScenes, duplicateCleanup.result) {
@@ -2101,7 +2152,7 @@ private fun SimilarMediaView(
                         onPrepareCleanup(selectedEntries, destination)
                     }
                 },
-                enabled = selectedEntries.isNotEmpty() && duplicateCleanup.phase == "idle"
+                enabled = canPrepareCleanup
             ) { Text("پشتیبان‌گیری روی USB و ادامه برای حذف") }
         }
         when {
@@ -2123,6 +2174,7 @@ private fun SimilarMediaView(
                     SimilarMediaGroupCard(
                         group = group,
                         selectedUris = selectedUris,
+                        deletionEligibility = deletionEligibility,
                         selectionEnabled = duplicateCleanup.phase == "idle",
                         canMarkRedundant = { uri -> canMarkRedundant(uri) },
                         onOpen = onOpen,
@@ -2160,6 +2212,7 @@ private fun SimilarMediaView(
 private fun SimilarMediaGroupCard(
     group: SimilarMediaGroup,
     selectedUris: Set<String>,
+    deletionEligibility: Map<String, DuplicateCleanupEligibility>,
     selectionEnabled: Boolean,
     canMarkRedundant: (String) -> Boolean,
     onOpen: (MediaEntry, Long) -> Unit,
@@ -2178,7 +2231,10 @@ private fun SimilarMediaGroupCard(
                 SimilarMediaItemCard(
                     item = item,
                     selected = selected,
-                    selectionEnabled = selectionEnabled && (selected || canMarkRedundant(item.media.uri)),
+                    deletionEligibility = deletionEligibility[item.media.uri],
+                    selectionEnabled = selectionEnabled && (
+                        selected || (deletionEligibility[item.media.uri]?.canDelete == true && canMarkRedundant(item.media.uri))
+                    ),
                     onClick = { onOpen(item.media, item.timestampMs) },
                     onToggleRedundant = { onToggleRedundant(item.media.uri) }
                 )
@@ -2191,6 +2247,7 @@ private fun SimilarMediaGroupCard(
 private fun SimilarMediaItemCard(
     item: SimilarMediaItem,
     selected: Boolean,
+    deletionEligibility: DuplicateCleanupEligibility?,
     selectionEnabled: Boolean,
     onClick: () -> Unit,
     onToggleRedundant: () -> Unit
@@ -2234,6 +2291,20 @@ private fun SimilarMediaItemCard(
                 "مکان: در فراداده ثبت نشده"
             }
             Text(location, modifier = Modifier.padding(horizontal = 10.dp), color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            deletionEligibility?.let { eligibility ->
+                when (eligibility.canDelete) {
+                    true -> Text("قابل حذف امن", modifier = Modifier.padding(horizontal = 10.dp), color = Mint, fontSize = 12.sp)
+                    false -> Text(
+                        "غیرقابل حذف: ${eligibility.reason.ifBlank { "دسترسی یا قابلیت حذف تأیید نشد" }}",
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    null -> Text("در حال بررسی امکان حذف امن…", modifier = Modifier.padding(horizontal = 10.dp), color = Muted, fontSize = 12.sp)
+                }
+            } ?: Text("در حال بررسی امکان حذف امن…", modifier = Modifier.padding(horizontal = 10.dp), color = Muted, fontSize = 12.sp)
             OutlinedButton(
                 onClick = onToggleRedundant,
                 enabled = selectionEnabled,
