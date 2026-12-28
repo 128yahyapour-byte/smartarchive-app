@@ -10,7 +10,7 @@ import java.util.Date
 import java.util.GregorianCalendar
 import java.util.Locale
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 12) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 13) {
     private data class ExistingFace(
         val id: Long,
         val left: Float,
@@ -58,7 +58,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 latitude REAL,
                 longitude REAL,
                 place_id INTEGER,
-                sensitive INTEGER NOT NULL DEFAULT 0
+                sensitive INTEGER NOT NULL DEFAULT 0,
+                favorite INTEGER NOT NULL DEFAULT 0
             )""".trimIndent()
         )
         db.execSQL("CREATE INDEX media_date_idx ON media(date_taken DESC)")
@@ -138,6 +139,18 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         if (oldVersion < 10) createArrangeTables(db)
         if (oldVersion < 11) createArrangeTables(db)
         if (oldVersion < 12) createCleanupHistoryTables(db)
+        if (oldVersion < 13) createFavoriteColumn(db)
+    }
+
+    private fun createFavoriteColumn(db: SQLiteDatabase) {
+        val columns = mutableListOf<String>()
+        db.rawQuery("PRAGMA table_info(media)", null).use { rows ->
+            val nameColumn = rows.getColumnIndex("name")
+            while (rows.moveToNext()) columns.add(rows.getString(nameColumn))
+        }
+        if (!columns.contains("favorite")) {
+            db.execSQL("ALTER TABLE media ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     private fun createCleanupHistoryTables(db: SQLiteDatabase) {
@@ -2662,6 +2675,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             return "EXISTS (SELECT 1 FROM collection_media cm WHERE cm.media_uri=m.uri AND cm.collection_id=?)" to
                 arrayOf((source.collectionId ?: -1L).toString())
         }
+        if (source.kind == "favorites") {
+            return "m.favorite=1" to emptyArray()
+        }
         if (source.kind != "search") return "1=1" to emptyArray()
 
         val criteria = source.criteria
@@ -2709,6 +2725,40 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             arrayOf(uri)
         )
     }
+
+    fun markMediaFavorite(uri: String, favorite: Boolean) {
+        writableDatabase.update(
+            "media",
+            ContentValues().apply { put("favorite", if (favorite) 1 else 0) },
+            "uri=?",
+            arrayOf(uri)
+        )
+    }
+
+    fun favoriteUris(): List<String> = readableDatabase.rawQuery(
+        "SELECT uri FROM media WHERE favorite=1 ORDER BY uri",
+        null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(cursor.getString(0))
+        }
+    }
+
+    fun favoriteCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM media WHERE favorite=1",
+        null
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    fun favoriteMediaPage(offset: Int = 0, limit: Int = 48): MediaPage = readMediaPage(
+        """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
+            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
+            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
+            FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
+            WHERE m.favorite=1 GROUP BY m.uri
+            ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
+        arrayOf((limit + 1).toString(), offset.coerceAtLeast(0).toString()),
+        limit
+    )
 
     fun sensitiveUris(): List<String> = readableDatabase.rawQuery(
         "SELECT uri FROM media WHERE sensitive=1 ORDER BY uri",

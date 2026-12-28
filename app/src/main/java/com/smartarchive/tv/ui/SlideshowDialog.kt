@@ -380,5 +380,6 @@ private fun SlideshowImage(entry: MediaEntry) {
 private fun sourceLabel(source: SlideshowSource): String = when (source.kind) {
     "collection" -> "مجموعه"
     "search" -> "نتایج جست‌وجو"
+    "favorites" -> "علاقه‌مندی‌ها"
     else -> "کل گالری"
 }

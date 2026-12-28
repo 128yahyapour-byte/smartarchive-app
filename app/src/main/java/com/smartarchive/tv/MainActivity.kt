@@ -208,6 +208,8 @@ class MainActivity : ComponentActivity() {
                     onSetScreensaverEnabled = viewModel::setScreensaverEnabled,
                     onSetScreensaverCollection = viewModel::setScreensaverCollection,
                     onToggleMediaSensitive = viewModel::toggleMediaSensitive,
+                    onToggleMediaFavorite = viewModel::toggleMediaFavorite,
+                    loadFavorites = viewModel::favoritesPage,
                     arrangeState = viewModel.arrangeState.collectAsState().value,
                     onBuildArrangePlan = viewModel::buildArrangePlan,
                     onDiscardArrangePlan = viewModel::discardArrangePlan,

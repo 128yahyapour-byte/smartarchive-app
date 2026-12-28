@@ -231,6 +231,7 @@ data class SlideshowSource(
         fun gallery() = SlideshowSource("gallery")
         fun collection(id: Long) = SlideshowSource("collection", collectionId = id)
         fun search(criteria: SearchCriteria) = SlideshowSource("search", criteria = criteria)
+        fun favorites() = SlideshowSource("favorites")
     }
 }
 

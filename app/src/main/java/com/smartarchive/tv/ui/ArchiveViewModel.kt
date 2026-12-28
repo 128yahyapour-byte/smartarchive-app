@@ -87,6 +87,7 @@ data class ArchiveUiState(
     val screensaverEnabled: Boolean = false,
     val screensaverCollectionId: Long? = null,
     val sensitiveUris: Set<String> = emptySet(),
+    val favoriteUris: Set<String> = emptySet(),
     val duplicateCleanup: DuplicateCleanupState = DuplicateCleanupState(),
     val duplicateEligibilityRevision: Int = 0,
     val treeSources: List<Pair<String, String>> = emptyList(),
@@ -148,6 +149,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 backup = backup,
                 placeProgress = placeProgress,
                 sensitiveUris = database.sensitiveUris().toSet(),
+                favoriteUris = database.favoriteUris().toSet(),
                 screensaverEnabled = screensaverEnabled,
                 screensaverCollectionId = screensaverCollectionId,
                 treeSources = treeSources,
@@ -580,6 +582,18 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             val sensitiveUris = database.sensitiveUris().toSet()
             _state.value = _state.value.copy(sensitiveUris = sensitiveUris)
         }
+    }
+
+    fun toggleMediaFavorite(mediaUri: String, favorite: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.markMediaFavorite(mediaUri, favorite)
+            val favoriteUris = database.favoriteUris().toSet()
+            _state.value = _state.value.copy(favoriteUris = favoriteUris)
+        }
+    }
+
+    suspend fun favoritesPage(offset: Int): MediaPage = withContext(Dispatchers.IO) {
+        database.favoriteMediaPage(offset)
     }
 
     private val _arrangeState = MutableStateFlow(ArrangeUiState())

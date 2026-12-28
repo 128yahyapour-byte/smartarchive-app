@@ -236,6 +236,8 @@ fun ArchiveScreen(
     onSetScreensaverEnabled: (Boolean) -> Unit,
     onSetScreensaverCollection: (Long?) -> Unit,
     onToggleMediaSensitive: (String, Boolean) -> Unit,
+    onToggleMediaFavorite: (String, Boolean) -> Unit,
+    loadFavorites: suspend (Int) -> MediaPage,
     arrangeState: ArrangeUiState,
     onBuildArrangePlan: (ArrangeRules) -> Unit,
     onDiscardArrangePlan: (Long) -> Unit,
@@ -260,6 +262,7 @@ fun ArchiveScreen(
     var showArrange by remember { mutableStateOf(false) }
     var showCleanupHistory by remember { mutableStateOf(false) }
     var showDashboard by remember { mutableStateOf(false) }
+    var showFavorites by remember { mutableStateOf(false) }
     var slideshowSource by remember { mutableStateOf<SlideshowSource?>(null) }
     var currentPerson by remember { mutableStateOf<PersonCluster?>(null) }
     var currentCollection by remember { mutableStateOf<ArchiveCollection?>(null) }
@@ -348,7 +351,7 @@ fun ArchiveScreen(
                     )
                 }
                 Text("${state.counts.media} فایل", color = Mint, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                if (!showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && !showDashboard && currentCollection == null) {
+                if (!showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && !showDashboard && !showFavorites && currentCollection == null) {
                     OutlinedButton(
                         onClick = { slideshowSource = SlideshowSource.gallery() },
                         enabled = state.counts.media > 0
@@ -393,6 +396,7 @@ fun ArchiveScreen(
                     showArrange = false
                     showCleanupHistory = false
                     showDashboard = false
+                    showFavorites = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -408,6 +412,7 @@ fun ArchiveScreen(
                     showArrange = false
                     showCleanupHistory = false
                     showDashboard = false
+                    showFavorites = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -423,6 +428,7 @@ fun ArchiveScreen(
                     showArrange = false
                     showCleanupHistory = false
                     showDashboard = false
+                    showFavorites = false
                     currentCollection = null
                     currentPerson = null
                 })
@@ -438,6 +444,7 @@ fun ArchiveScreen(
                     showArrange = false
                     showCleanupHistory = false
                     showDashboard = false
+                    showFavorites = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -453,6 +460,7 @@ fun ArchiveScreen(
                     showArrange = false
                     showCleanupHistory = false
                     showDashboard = false
+                    showFavorites = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -468,6 +476,7 @@ fun ArchiveScreen(
                     showArrange = false
                     showCleanupHistory = false
                     showDashboard = false
+                    showFavorites = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -483,6 +492,7 @@ fun ArchiveScreen(
                     showArrange = false
                     showCleanupHistory = false
                     showDashboard = false
+                    showFavorites = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -498,6 +508,7 @@ fun ArchiveScreen(
                     showArrange = false
                     showCleanupHistory = false
                     showDashboard = false
+                    showFavorites = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -513,6 +524,7 @@ fun ArchiveScreen(
                     showArrange = false
                     showCleanupHistory = false
                     showDashboard = false
+                    showFavorites = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -528,12 +540,14 @@ fun ArchiveScreen(
                     showCollections = false
                     showCleanupHistory = false
                     showDashboard = false
+                    showFavorites = false
                     currentPerson = null
                     currentCollection = null
                 })
                 SectionButton("تاریخچهٔ پاک‌سازی", selected = showCleanupHistory, onClick = {
                     showCleanupHistory = true
                     showDashboard = false
+                    showFavorites = false
                     showArrange = false
                     showSettings = false
                     showPlaces = false
@@ -548,6 +562,23 @@ fun ArchiveScreen(
                 })
                 SectionButton("داشبورد", selected = showDashboard, onClick = {
                     showDashboard = true
+                    showFavorites = false
+                    showCleanupHistory = false
+                    showArrange = false
+                    showSettings = false
+                    showPlaces = false
+                    showBackup = false
+                    showSimilarMedia = false
+                    showVideoScenes = false
+                    showSearch = false
+                    showPeople = false
+                    showCollections = false
+                    currentPerson = null
+                    currentCollection = null
+                })
+                SectionButton("علاقه‌مندی‌ها", selected = showFavorites, onClick = {
+                    showFavorites = true
+                    showDashboard = false
                     showCleanupHistory = false
                     showArrange = false
                     showSettings = false
@@ -700,6 +731,12 @@ fun ArchiveScreen(
                     cleanupTotals = state.cleanupTotals,
                     onNavigate = ::navigateToSection
                 )
+                showFavorites -> FavoritesView(
+                    loadFavorites = loadFavorites,
+                    favoriteCount = state.favoriteUris.size,
+                    onOpen = { entry -> openMedia(entry) },
+                    onStartSlideshow = { slideshowSource = SlideshowSource.favorites() }
+                )
                 state.media.isEmpty() -> EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
                 showCollections && currentCollection == null -> CollectionsView(
                     collections = state.collections,
@@ -757,6 +794,10 @@ fun ArchiveScreen(
             onAddToCollection = { collectionTarget = entry },
             onToggleSensitive = { sensitive ->
                 onToggleMediaSensitive(entry.uri, sensitive)
+            },
+            favorite = entry.uri in state.favoriteUris,
+            onToggleFavorite = { favorite ->
+                onToggleMediaFavorite(entry.uri, favorite)
             }
         )
     }
@@ -1049,9 +1090,11 @@ private fun MediaDetailDialog(
     collections: List<ArchiveCollection>,
     initialPositionMs: Long,
     sensitive: Boolean,
+    favorite: Boolean,
     onDismiss: () -> Unit,
     onAddToCollection: () -> Unit,
-    onToggleSensitive: (Boolean) -> Unit
+    onToggleSensitive: (Boolean) -> Unit,
+    onToggleFavorite: (Boolean) -> Unit
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -1107,6 +1150,16 @@ private fun MediaDetailDialog(
                             Text(
                                 "حساس: در نمایش‌آور بی‌استفاده نشان داده نمی‌شود",
                                 color = Gold,
+                                fontSize = 13.sp
+                            )
+                        }
+                        OutlinedButton(onClick = { onToggleFavorite(!favorite) }) {
+                            Text(if (favorite) "حذف از علاقه‌مندی‌ها" else "افزودن به علاقه‌مندی‌ها")
+                        }
+                        if (favorite) {
+                            Text(
+                                "علاقه‌مندی: در بخش علاقه‌مندی‌ها و اسلایدی آن نشان داده می‌شود",
+                                color = Mint,
                                 fontSize = 13.sp
                             )
                         }
