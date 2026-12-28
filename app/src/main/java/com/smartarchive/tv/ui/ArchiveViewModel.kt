@@ -19,6 +19,8 @@ import com.smartarchive.tv.data.BackupSelectionPage
 import com.smartarchive.tv.data.BackupState
 import com.smartarchive.tv.data.CleanupFileStatusPage
 import com.smartarchive.tv.data.CleanupRunsPage
+import com.smartarchive.tv.data.CleanupTotals
+import com.smartarchive.tv.data.DriveSpaceRow
 import com.smartarchive.tv.data.BackupVerificationProgress
 import com.smartarchive.tv.data.DuplicateCleanupEligibility
 import com.smartarchive.tv.data.DuplicateCleanupState
@@ -49,6 +51,7 @@ import com.smartarchive.tv.processing.ArrangePlanner
 import com.smartarchive.tv.processing.ArrangeScheduler
 import com.smartarchive.tv.processing.BackupRestore
 import com.smartarchive.tv.processing.BackupScheduler
+import com.smartarchive.tv.processing.DriveHealth
 import com.smartarchive.tv.processing.DuplicateCleanup
 import com.smartarchive.tv.processing.PlacesScheduler
 import kotlinx.coroutines.Dispatchers
@@ -87,6 +90,10 @@ data class ArchiveUiState(
     val duplicateCleanup: DuplicateCleanupState = DuplicateCleanupState(),
     val duplicateEligibilityRevision: Int = 0,
     val treeSources: List<Pair<String, String>> = emptyList(),
+    val dashboardDrives: List<DriveSpaceRow> = emptyList(),
+    val lastBackupAt: Long = 0,
+    val lastVerifyAt: Long = 0,
+    val cleanupTotals: CleanupTotals? = null,
     val counts: ArchiveCounts = ArchiveCounts(0, 0, 0),
     val message: String = ""
 )
@@ -112,6 +119,22 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             val screensaverEnabled = database.screensaverEnabled()
             val screensaverCollectionId = database.screensaverCollectionId()
             val treeSources = database.folderSources()
+            val dashboardDrives = buildList {
+                treeSources.forEach { (uri, label) ->
+                    add(DriveSpaceRow(label, uri, DriveHealth.freeBytesOf(getApplication(), uri)))
+                }
+                database.backupDestination().takeIf { it.isNotBlank() }?.let { destination ->
+                    if (none { it.sourceUri == destination }) {
+                        add(
+                            DriveSpaceRow(
+                                "مقصد پشتیبان",
+                                destination,
+                                DriveHealth.freeBytesOf(getApplication(), destination)
+                            )
+                        )
+                    }
+                }
+            }
             val counts = database.counts()
             _state.value = _state.value.copy(
                 media = page.entries,
@@ -128,6 +151,10 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 screensaverEnabled = screensaverEnabled,
                 screensaverCollectionId = screensaverCollectionId,
                 treeSources = treeSources,
+                dashboardDrives = dashboardDrives,
+                lastBackupAt = database.lastBackupFinishedMs(),
+                lastVerifyAt = database.lastVerifyAtMs(),
+                cleanupTotals = database.cleanupTotals(),
                 counts = counts
             )
         }
@@ -765,8 +792,12 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         )
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                BackupRestore.verifyBackup(getApplication(), Uri.parse(backupTreeUri)) { progress ->
+                val result = BackupRestore.verifyBackup(getApplication(), Uri.parse(backupTreeUri)) { progress ->
                     _state.value = _state.value.copy(backupVerification = progress)
+                }
+                if (result.error.isBlank()) {
+                    database.setLastVerifyAtMs(System.currentTimeMillis())
+                    _state.value = _state.value.copy(lastVerifyAt = System.currentTimeMillis())
                 }
             } catch (error: Exception) {
                 _state.value = _state.value.copy(

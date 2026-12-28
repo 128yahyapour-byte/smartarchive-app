@@ -259,6 +259,7 @@ fun ArchiveScreen(
     var showSettings by remember { mutableStateOf(false) }
     var showArrange by remember { mutableStateOf(false) }
     var showCleanupHistory by remember { mutableStateOf(false) }
+    var showDashboard by remember { mutableStateOf(false) }
     var slideshowSource by remember { mutableStateOf<SlideshowSource?>(null) }
     var currentPerson by remember { mutableStateOf<PersonCluster?>(null) }
     var currentCollection by remember { mutableStateOf<ArchiveCollection?>(null) }
@@ -273,6 +274,30 @@ fun ArchiveScreen(
     fun openMedia(entry: MediaEntry, positionMs: Long = 0L) {
         selectedMediaPositionMs = positionMs.coerceAtLeast(0L)
         selectedMedia = entry
+    }
+
+    fun navigateToSection(section: String) {
+        showCollections = false
+        showPeople = false
+        showSearch = false
+        showVideoScenes = false
+        showSimilarMedia = false
+        showBackup = false
+        showPlaces = false
+        showSettings = false
+        showArrange = false
+        showCleanupHistory = false
+        showDashboard = false
+        currentPerson = null
+        currentCollection = null
+        when (section) {
+            "scenes" -> showVideoScenes = true
+            "similar" -> showSimilarMedia = true
+            "arrange" -> showArrange = true
+            "backup" -> showBackup = true
+            "history" -> showCleanupHistory = true
+            else -> { }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -323,7 +348,7 @@ fun ArchiveScreen(
                     )
                 }
                 Text("${state.counts.media} فایل", color = Mint, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                if (!showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && currentCollection == null) {
+                if (!showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && !showDashboard && currentCollection == null) {
                     OutlinedButton(
                         onClick = { slideshowSource = SlideshowSource.gallery() },
                         enabled = state.counts.media > 0
@@ -356,7 +381,7 @@ fun ArchiveScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && !showSettings && !showArrange && !showCleanupHistory, onClick = {
+                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && !showSettings && !showArrange && !showCleanupHistory && !showDashboard, onClick = {
                     showCollections = false
                     showPeople = false
                     showSearch = false
@@ -367,6 +392,7 @@ fun ArchiveScreen(
                     showSettings = false
                     showArrange = false
                     showCleanupHistory = false
+                    showDashboard = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -381,6 +407,7 @@ fun ArchiveScreen(
                     showSettings = false
                     showArrange = false
                     showCleanupHistory = false
+                    showDashboard = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -395,6 +422,7 @@ fun ArchiveScreen(
                     showSettings = false
                     showArrange = false
                     showCleanupHistory = false
+                    showDashboard = false
                     currentCollection = null
                     currentPerson = null
                 })
@@ -409,6 +437,7 @@ fun ArchiveScreen(
                     showSettings = false
                     showArrange = false
                     showCleanupHistory = false
+                    showDashboard = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -423,6 +452,7 @@ fun ArchiveScreen(
                     showSettings = false
                     showArrange = false
                     showCleanupHistory = false
+                    showDashboard = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -437,6 +467,7 @@ fun ArchiveScreen(
                     showSettings = false
                     showArrange = false
                     showCleanupHistory = false
+                    showDashboard = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -451,6 +482,7 @@ fun ArchiveScreen(
                     showSettings = false
                     showArrange = false
                     showCleanupHistory = false
+                    showDashboard = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -465,6 +497,7 @@ fun ArchiveScreen(
                     showSettings = false
                     showArrange = false
                     showCleanupHistory = false
+                    showDashboard = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -479,6 +512,7 @@ fun ArchiveScreen(
                     showCollections = false
                     showArrange = false
                     showCleanupHistory = false
+                    showDashboard = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -493,11 +527,28 @@ fun ArchiveScreen(
                     showPeople = false
                     showCollections = false
                     showCleanupHistory = false
+                    showDashboard = false
                     currentPerson = null
                     currentCollection = null
                 })
                 SectionButton("تاریخچهٔ پاک‌سازی", selected = showCleanupHistory, onClick = {
                     showCleanupHistory = true
+                    showDashboard = false
+                    showArrange = false
+                    showSettings = false
+                    showPlaces = false
+                    showBackup = false
+                    showSimilarMedia = false
+                    showVideoScenes = false
+                    showSearch = false
+                    showPeople = false
+                    showCollections = false
+                    currentPerson = null
+                    currentCollection = null
+                })
+                SectionButton("داشبورد", selected = showDashboard, onClick = {
+                    showDashboard = true
+                    showCleanupHistory = false
                     showArrange = false
                     showSettings = false
                     showPlaces = false
@@ -635,6 +686,19 @@ fun ArchiveScreen(
                     loadRuns = loadCleanupRuns,
                     loadRunFiles = loadCleanupRunFiles,
                     onOpened = onOpenCleanupHistory
+                )
+                showDashboard -> DashboardView(
+                    counts = state.counts,
+                    videoSceneProgress = state.videoSceneProgress,
+                    similarityProgress = state.similarityProgress,
+                    backup = state.backup,
+                    placeProgress = state.placeProgress,
+                    arrangeState = arrangeState,
+                    drives = state.dashboardDrives,
+                    lastBackupAt = state.lastBackupAt,
+                    lastVerifyAt = state.lastVerifyAt,
+                    cleanupTotals = state.cleanupTotals,
+                    onNavigate = ::navigateToSection
                 )
                 state.media.isEmpty() -> EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
                 showCollections && currentCollection == null -> CollectionsView(

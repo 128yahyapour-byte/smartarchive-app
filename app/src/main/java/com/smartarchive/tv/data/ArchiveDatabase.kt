@@ -2778,6 +2778,47 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         if (it.moveToFirst()) it.getInt(0) else 0
     }
 
+    fun lastBackupFinishedMs(): Long = readableDatabase.rawQuery(
+        "SELECT COALESCE(MAX(finished_ms), 0) FROM backup_history",
+        null
+    ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+
+    fun lastVerifyAtMs(): Long = readableDatabase.rawQuery(
+        "SELECT text_value FROM backup_settings WHERE setting_key='last_verify_ms'",
+        null
+    ).use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0)?.toLongOrNull() ?: 0L else 0L
+    }
+
+    fun setLastVerifyAtMs(timeMs: Long) {
+        writableDatabase.insertWithOnConflict(
+            "backup_settings",
+            null,
+            ContentValues().apply {
+                put("setting_key", "last_verify_ms")
+                put("text_value", timeMs.toString())
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun cleanupTotals(): CleanupTotals = readableDatabase.rawQuery(
+        """SELECT COUNT(*), COALESCE(SUM(deleted_count), 0), COALESCE(SUM(failed_count), 0),
+            COALESCE(SUM(freed_bytes), 0) FROM cleanup_runs""",
+        null
+    ).use { cursor ->
+        if (cursor.moveToFirst()) {
+            CleanupTotals(
+                runs = cursor.getInt(0),
+                deletedCount = cursor.getInt(1),
+                failedCount = cursor.getInt(2),
+                freedBytes = cursor.getLong(3)
+            )
+        } else {
+            CleanupTotals(0, 0, 0, 0)
+        }
+    }
+
     fun startCleanupRun(folderName: String, folderUri: String, totalFiles: Int): Long =
         writableDatabase.insert(
             "cleanup_runs",
