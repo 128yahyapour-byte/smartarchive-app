@@ -65,6 +65,18 @@ class ArchiveWorker(
                         deferForThermal = VideoSceneIndexer.isThermallySevere(applicationContext)
                     }
                 }
+                database.nextSimilarityMediaTask() != null -> {
+                    analysisStep = true
+                    database.nextSimilarityMediaTask()?.let { task ->
+                        SimilarityIndexer(applicationContext, database).processMedia(task)
+                    }
+                }
+                database.nextSimilaritySceneTask() != null -> {
+                    analysisStep = true
+                    database.nextSimilaritySceneTask()?.let { task ->
+                        SimilarityIndexer(applicationContext, database).processScene(task)
+                    }
+                }
             }
 
             if (database.hasPendingWork()) {

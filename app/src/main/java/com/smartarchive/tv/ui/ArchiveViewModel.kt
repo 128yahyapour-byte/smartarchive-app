@@ -10,17 +10,26 @@ import androidx.lifecycle.viewModelScope
 import com.smartarchive.tv.data.ArchiveCollection
 import com.smartarchive.tv.data.ArchiveCounts
 import com.smartarchive.tv.data.ArchiveDatabase
+import com.smartarchive.tv.data.BackupSelectionPage
+import com.smartarchive.tv.data.BackupState
 import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.MediaPage
 import com.smartarchive.tv.data.PersonCluster
 import com.smartarchive.tv.data.PersonFacesPage
+import com.smartarchive.tv.data.RestoreItem
+import com.smartarchive.tv.data.RestoreManifest
+import com.smartarchive.tv.data.RestoreProgress
 import com.smartarchive.tv.data.SearchCriteria
 import com.smartarchive.tv.data.SearchMediaResult
 import com.smartarchive.tv.data.SearchOptions
+import com.smartarchive.tv.data.SimilarMediaGroupsPage
+import com.smartarchive.tv.data.SimilarityProgress
 import com.smartarchive.tv.data.VideoScenePage
 import com.smartarchive.tv.data.VideoSceneProgress
 import com.smartarchive.tv.data.VideoSceneVideosPage
 import com.smartarchive.tv.processing.ArchiveScheduler
+import com.smartarchive.tv.processing.BackupRestore
+import com.smartarchive.tv.processing.BackupScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -42,6 +51,11 @@ data class ArchiveUiState(
     val searchHasMore: Boolean = false,
     val searchLoading: Boolean = false,
     val videoSceneProgress: VideoSceneProgress = VideoSceneProgress(),
+    val similarityProgress: SimilarityProgress = SimilarityProgress(),
+    val backup: BackupState = BackupState(),
+    val restoreManifest: RestoreManifest? = null,
+    val restoreProgress: RestoreProgress? = null,
+    val restoreMessage: String = "",
     val counts: ArchiveCounts = ArchiveCounts(0, 0, 0),
     val message: String = ""
 )
@@ -61,6 +75,8 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             val peoplePage = database.peoplePage(limit = currentPeopleCount.coerceAtLeast(PEOPLE_PAGE_SIZE))
             val searchOptions = database.searchOptions()
             val videoSceneProgress = database.videoSceneProgress()
+            val similarityProgress = database.similarityProgress()
+            val backup = database.backupState()
             val counts = database.counts()
             _state.value = _state.value.copy(
                 media = page.entries,
@@ -70,6 +86,8 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 peopleHasMore = peoplePage.hasMore,
                 searchOptions = searchOptions,
                 videoSceneProgress = videoSceneProgress,
+                similarityProgress = similarityProgress,
+                backup = backup,
                 counts = counts
             )
         }
@@ -180,6 +198,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
     fun resumeConfiguredSources() {
         viewModelScope.launch(Dispatchers.IO) {
             if (database.hasSources()) ArchiveScheduler.schedule(getApplication())
+            if (database.backupState().isActive) BackupScheduler.schedule(getApplication())
             refresh(resetMedia = true)
         }
     }
@@ -230,11 +249,114 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         database.videoScenesPage(videoUri, offset)
     }
 
+    suspend fun similarMediaGroups(offset: Int): SimilarMediaGroupsPage = withContext(Dispatchers.IO) {
+        database.similarMediaGroupsPage(offset)
+    }
+
     fun setVideoSceneProcessingPaused(paused: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             database.setVideoSceneProcessingPaused(paused)
             if (!paused) ArchiveScheduler.enqueueNextBatch(getApplication(), analysisStep = true)
             refresh()
+        }
+    }
+
+    fun refreshBackupState() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val backup = database.backupState()
+            _state.value = _state.value.copy(backup = backup)
+        }
+    }
+
+    fun setBackupDestination(treeUri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.setBackupDestination(treeUri.toString())
+            _state.value = _state.value.copy(backup = database.backupState())
+        }
+    }
+
+    fun startBackup() {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.requestBackup()
+            _state.value = _state.value.copy(
+                backup = database.backupState(),
+                restoreMessage = ""
+            )
+            BackupScheduler.schedule(getApplication())
+        }
+    }
+
+    fun cancelBackup() {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.cancelBackup()
+            _state.value = _state.value.copy(backup = database.backupState())
+        }
+    }
+
+    fun toggleBackupSelection(mediaUri: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.toggleBackupSelection(mediaUri)
+        }
+    }
+
+    fun clearBackupSelection() {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.clearBackupSelection()
+        }
+    }
+
+    suspend fun backupSelectionPage(offset: Int): BackupSelectionPage = withContext(Dispatchers.IO) {
+        database.backupSelectionPage(offset, limit = 60)
+    }
+
+    fun loadRestoreManifest(treeUri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val manifest = BackupRestore.readManifest(getApplication(), treeUri)
+                _state.value = _state.value.copy(
+                    restoreManifest = manifest,
+                    restoreProgress = null,
+                    restoreMessage = if (manifest.items.isEmpty()) "در این پشتیبان فایلی برای بازیابی نیست" else ""
+                )
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    restoreManifest = null,
+                    restoreProgress = null,
+                    restoreMessage = error.message ?: "خواندن نسخهٔ پشتیبان انجام نشد"
+                )
+            }
+        }
+    }
+
+    fun restoreFiles(backupTreeUri: String, destinationUri: Uri, items: List<RestoreItem>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.value = _state.value.copy(
+                restoreProgress = RestoreProgress(
+                    total = items.size, done = 0, currentLabel = "", restored = 0, skipped = 0, failed = 0
+                ),
+                restoreMessage = ""
+            )
+            try {
+                val result = BackupRestore.restore(
+                    getApplication(),
+                    Uri.parse(backupTreeUri),
+                    destinationUri,
+                    items
+                ) { progress ->
+                    _state.value = _state.value.copy(restoreProgress = progress)
+                }
+                _state.value = _state.value.copy(
+                    restoreProgress = null,
+                    restoreMessage = "بازیابی کامل شد: ${result.restored} فایل بازیابی شد" +
+                        (if (result.skipped > 0) " · ${result.skipped} فایل هم‌نام در مقصد بود و رد شد" else "") +
+                        (if (result.failed > 0) " · ${result.failed} فایل ناموفق" else "")
+                )
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    restoreProgress = null,
+                    restoreMessage = error.message ?: "بازیابی انجام نشد"
+                )
+            }
         }
     }
 

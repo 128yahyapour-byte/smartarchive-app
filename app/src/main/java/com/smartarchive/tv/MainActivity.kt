@@ -14,6 +14,9 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.smartarchive.tv.ui.ArchiveScreen
@@ -35,7 +38,10 @@ class MainActivity : ComponentActivity() {
                 val mediaPermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions()
                 ) { grants ->
-                    if (grants.values.any { it }) viewModel.startMediaStoreIndexing()
+                    if (grants.any { (permission, granted) ->
+                            granted && permission != Manifest.permission.ACCESS_MEDIA_LOCATION
+                        }
+                    ) viewModel.startMediaStoreIndexing()
                 }
                 val folderLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.OpenDocumentTree()
@@ -53,6 +59,45 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val restoreDestPending = remember { mutableStateOf<((Uri) -> Unit)?>(null) }
+                val backupDestLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocumentTree()
+                ) { treeUri: Uri? ->
+                    if (treeUri != null) {
+                        try {
+                            context.contentResolver.takePersistableUriPermission(
+                                treeUri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                            viewModel.setBackupDestination(treeUri)
+                        } catch (_: SecurityException) {
+                            // The selected provider may not offer a persistable grant.
+                        }
+                    }
+                }
+                val restoreSourceLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocumentTree()
+                ) { treeUri: Uri? ->
+                    if (treeUri != null) {
+                        try {
+                            context.contentResolver.takePersistableUriPermission(
+                                treeUri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        } catch (_: SecurityException) {
+                            // Read permission for this session is enough for restore.
+                        }
+                        viewModel.loadRestoreManifest(treeUri)
+                    }
+                }
+                val restoreDestLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocumentTree()
+                ) { treeUri: Uri? ->
+                    val pending = restoreDestPending.value
+                    restoreDestPending.value = null
+                    if (treeUri != null) pending?.invoke(treeUri)
+                }
+
                 LaunchedEffect(Unit) {
                     viewModel.resumeConfiguredSources()
                     while (true) {
@@ -64,6 +109,7 @@ class MainActivity : ComponentActivity() {
                 ArchiveScreen(
                     state = state,
                     canReadMedia = hasMediaReadPermission(),
+                    canReadMediaLocation = hasMediaLocationPermission(),
                     onRequestMediaPermission = {
                         mediaPermissionLauncher.launch(mediaPermissions())
                     },
@@ -91,7 +137,26 @@ class MainActivity : ComponentActivity() {
                     videoSceneProgress = state.videoSceneProgress,
                     loadVideoSceneVideos = viewModel::videoSceneVideos,
                     loadVideoScenes = viewModel::videoScenes,
-                    onSetVideoSceneProcessingPaused = viewModel::setVideoSceneProcessingPaused
+                    onSetVideoSceneProcessingPaused = viewModel::setVideoSceneProcessingPaused,
+                    similarityProgress = state.similarityProgress,
+                    loadSimilarMediaGroups = viewModel::similarMediaGroups,
+                    backupState = state.backup,
+                    restoreManifest = state.restoreManifest,
+                    restoreProgress = state.restoreProgress,
+                    restoreMessage = state.restoreMessage,
+                    onPickBackupDestination = { backupDestLauncher.launch(null) },
+                    onStartBackup = viewModel::startBackup,
+                    onCancelBackup = viewModel::cancelBackup,
+                    onClearBackupSelection = viewModel::clearBackupSelection,
+                    onToggleBackupSelection = viewModel::toggleBackupSelection,
+                    loadBackupSelectionPage = viewModel::backupSelectionPage,
+                    onPickRestoreSource = { restoreSourceLauncher.launch(null) },
+                    onPickRestoreDestination = { onPicked ->
+                        restoreDestPending.value = onPicked
+                        restoreDestLauncher.launch(null)
+                    },
+                    onRestore = viewModel::restoreFiles,
+                    onRefreshBackup = viewModel::refreshBackupState
                 )
             }
         }
@@ -99,16 +164,21 @@ class MainActivity : ComponentActivity() {
 
     private fun mediaPermissions(): Array<String> = when {
         Build.VERSION.SDK_INT >= 34 -> arrayOf(
+            Manifest.permission.ACCESS_MEDIA_LOCATION,
             Manifest.permission.READ_MEDIA_IMAGES,
             Manifest.permission.READ_MEDIA_VIDEO,
             Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
         )
         Build.VERSION.SDK_INT >= 33 -> arrayOf(
+            Manifest.permission.ACCESS_MEDIA_LOCATION,
             Manifest.permission.READ_MEDIA_IMAGES,
             Manifest.permission.READ_MEDIA_VIDEO
         )
-        else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        else -> arrayOf(Manifest.permission.ACCESS_MEDIA_LOCATION, Manifest.permission.READ_EXTERNAL_STORAGE)
     }
+
+    private fun hasMediaLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     private fun hasMediaReadPermission(): Boolean = when {
         Build.VERSION.SDK_INT >= 34 -> ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||

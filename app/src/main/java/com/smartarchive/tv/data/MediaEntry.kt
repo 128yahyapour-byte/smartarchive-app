@@ -164,3 +164,43 @@ data class VideoSceneTask(
     val lastSceneMs: Long,
     val previousSignature: ByteArray?
 )
+
+data class SimilarityMediaTask(
+    val mediaUri: String,
+    val mimeType: String
+)
+
+data class SimilaritySceneTask(
+    val sceneId: Long,
+    val mediaUri: String,
+    val timestampMs: Long,
+    val thumbnailPath: String
+)
+
+data class SimilarityProgress(
+    val totalMedia: Int = 0,
+    val indexedMedia: Int = 0,
+    val totalScenes: Int = 0,
+    val indexedScenes: Int = 0
+)
+
+data class SimilarMediaItem(
+    val media: MediaEntry,
+    val sceneId: Long? = null,
+    val timestampMs: Long = 0L,
+    val thumbnailPath: String? = null,
+    val exactHash: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null
+)
+
+data class SimilarMediaGroup(
+    val id: String,
+    val kind: String,
+    val items: List<SimilarMediaItem>
+)
+
+data class SimilarMediaGroupsPage(
+    val groups: List<SimilarMediaGroup>,
+    val hasMore: Boolean
+)

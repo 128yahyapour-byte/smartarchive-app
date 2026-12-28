@@ -10,13 +10,19 @@ import java.util.Date
 import java.util.GregorianCalendar
 import java.util.Locale
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 4) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 6) {
     private data class ExistingFace(
         val id: Long,
         val left: Float,
         val top: Float,
         val right: Float,
         val bottom: Float
+    )
+
+    private data class SimilarityCandidate(
+        val assetId: String,
+        val visualHash: String,
+        val exactHash: String?
     )
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -94,6 +100,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             )""".trimIndent()
         )
         createVideoSceneTables(db)
+        createSimilarityTables(db)
+        createBackupTables(db)
         db.execSQL("PRAGMA foreign_keys=ON")
     }
 
@@ -104,6 +112,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         }
         if (oldVersion < 3) createSearchIndexes(db)
         if (oldVersion < 4) createVideoSceneTables(db)
+        if (oldVersion < 5) createSimilarityTables(db)
+        if (oldVersion < 6) createBackupTables(db)
     }
 
     private fun createSearchIndexes(db: SQLiteDatabase) {
@@ -131,6 +141,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 media_uri TEXT NOT NULL,
                 timestamp_ms INTEGER NOT NULL,
                 thumbnail_path TEXT NOT NULL,
+                visual_hash TEXT,
+                similarity_indexed INTEGER NOT NULL DEFAULT 0,
+                similarity_error TEXT NOT NULL DEFAULT '',
                 UNIQUE(media_uri, timestamp_ms),
                 FOREIGN KEY(media_uri) REFERENCES media(uri) ON DELETE CASCADE
             )""".trimIndent()
@@ -142,7 +155,78 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 int_value INTEGER NOT NULL DEFAULT 0
             )""".trimIndent()
         )
+        db.execSQL("CREATE INDEX IF NOT EXISTS video_scenes_similarity_idx ON video_scenes(similarity_indexed, id)")
         db.execSQL("INSERT OR IGNORE INTO archive_settings(setting_key, int_value) VALUES('video_scenes_paused', 0)")
+    }
+
+    private fun createSimilarityTables(db: SQLiteDatabase) {
+        ensureColumn(db, "video_scenes", "visual_hash", "TEXT")
+        ensureColumn(db, "video_scenes", "similarity_indexed", "INTEGER NOT NULL DEFAULT 0")
+        ensureColumn(db, "video_scenes", "similarity_error", "TEXT NOT NULL DEFAULT ''")
+        db.execSQL("CREATE INDEX IF NOT EXISTS video_scenes_similarity_idx ON video_scenes(similarity_indexed, id)")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS similarity_media (
+                media_uri TEXT PRIMARY KEY NOT NULL,
+                exact_hash TEXT,
+                visual_hash TEXT,
+                latitude REAL,
+                longitude REAL,
+                complete INTEGER NOT NULL DEFAULT 0,
+                error TEXT NOT NULL DEFAULT '',
+                FOREIGN KEY(media_uri) REFERENCES media(uri) ON DELETE CASCADE
+            )""".trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS similarity_media_hash_idx ON similarity_media(exact_hash)")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS similarity_assets (
+                asset_id TEXT PRIMARY KEY NOT NULL,
+                asset_type TEXT NOT NULL,
+                media_uri TEXT NOT NULL,
+                scene_id INTEGER,
+                timestamp_ms INTEGER NOT NULL DEFAULT 0,
+                visual_hash TEXT NOT NULL,
+                exact_hash TEXT,
+                FOREIGN KEY(media_uri) REFERENCES media(uri) ON DELETE CASCADE,
+                FOREIGN KEY(scene_id) REFERENCES video_scenes(id) ON DELETE CASCADE
+            )""".trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS similarity_assets_type_media_idx ON similarity_assets(asset_type, media_uri)")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS similarity_bands (
+                asset_id TEXT NOT NULL,
+                band_index INTEGER NOT NULL,
+                band_value TEXT NOT NULL,
+                PRIMARY KEY(asset_id, band_index),
+                FOREIGN KEY(asset_id) REFERENCES similarity_assets(asset_id) ON DELETE CASCADE
+            )""".trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS similarity_bands_lookup_idx ON similarity_bands(band_index, band_value, asset_id)")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS similarity_groups (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_type TEXT NOT NULL
+            )""".trimIndent()
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS similarity_group_items (
+                group_id INTEGER NOT NULL,
+                asset_id TEXT NOT NULL,
+                PRIMARY KEY(group_id, asset_id),
+                FOREIGN KEY(group_id) REFERENCES similarity_groups(id) ON DELETE CASCADE,
+                FOREIGN KEY(asset_id) REFERENCES similarity_assets(asset_id) ON DELETE CASCADE
+            )""".trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS similarity_group_items_asset_idx ON similarity_group_items(asset_id)")
+    }
+
+    private fun ensureColumn(db: SQLiteDatabase, table: String, column: String, definition: String) {
+        val exists = db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            val nameColumn = cursor.getColumnIndex("name")
+            nameColumn >= 0 && buildList {
+                while (cursor.moveToNext()) add(cursor.getString(nameColumn))
+            }.contains(column)
+        }
+        if (!exists) db.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
     }
 
     private fun createPeopleTables(db: SQLiteDatabase) {
@@ -892,7 +976,13 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             """SELECT COUNT(*) FROM media m LEFT JOIN video_scene_state s ON s.media_uri=m.uri
                 WHERE m.mime_type LIKE 'video/%' AND COALESCE(s.complete, 0)=0"""
         ) > 0
-        return counts.pendingAnalysis > 0 || counts.pendingScan > 0 || pendingScenes
+        val pendingSimilarityMedia = scalar(
+            """SELECT COUNT(*) FROM media m LEFT JOIN similarity_media s ON s.media_uri=m.uri
+                WHERE s.media_uri IS NULL OR s.complete=0"""
+        ) > 0
+        val pendingSimilarityScenes = scalar("SELECT COUNT(*) FROM video_scenes WHERE similarity_indexed=0") > 0
+        return counts.pendingAnalysis > 0 || counts.pendingScan > 0 || pendingScenes ||
+            pendingSimilarityMedia || pendingSimilarityScenes
     }
 
     fun setVideoSceneProcessingPaused(paused: Boolean) {
@@ -1067,6 +1157,822 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             }
         }
         return VideoScenePage(rows.take(safeLimit), rows.size > safeLimit)
+    }
+
+    fun nextSimilarityMediaTask(): SimilarityMediaTask? = readableDatabase.rawQuery(
+        """SELECT m.uri, m.mime_type FROM media m LEFT JOIN similarity_media s ON s.media_uri=m.uri
+            WHERE s.media_uri IS NULL OR s.complete=0
+            ORDER BY CASE WHEN m.mime_type LIKE 'image/%' THEN 0 ELSE 1 END, m.date_taken ASC, m.uri ASC LIMIT 1""",
+        null
+    ).use { cursor ->
+        if (cursor.moveToFirst()) SimilarityMediaTask(cursor.getString(0), cursor.getString(1)) else null
+    }
+
+    fun nextSimilaritySceneTask(): SimilaritySceneTask? = readableDatabase.rawQuery(
+        """SELECT id, media_uri, timestamp_ms, thumbnail_path FROM video_scenes
+            WHERE similarity_indexed=0 ORDER BY id ASC LIMIT 1""",
+        null
+    ).use { cursor ->
+        if (cursor.moveToFirst()) {
+            SimilaritySceneTask(cursor.getLong(0), cursor.getString(1), cursor.getLong(2), cursor.getString(3))
+        } else {
+            null
+        }
+    }
+
+    fun similarityProgress(): SimilarityProgress = SimilarityProgress(
+        totalMedia = scalar("SELECT COUNT(*) FROM media"),
+        indexedMedia = scalar("SELECT COUNT(*) FROM similarity_media WHERE complete=1"),
+        totalScenes = scalar("SELECT COUNT(*) FROM video_scenes"),
+        indexedScenes = scalar("SELECT COUNT(*) FROM video_scenes WHERE similarity_indexed=1")
+    )
+
+    fun recordSimilarityMedia(
+        mediaUri: String,
+        exactHash: String?,
+        visualHash: String?,
+        latitude: Double?,
+        longitude: Double?
+    ) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertWithOnConflict(
+                "similarity_media",
+                null,
+                ContentValues().apply {
+                    put("media_uri", mediaUri)
+                    if (exactHash == null) putNull("exact_hash") else put("exact_hash", exactHash)
+                    if (visualHash == null) putNull("visual_hash") else put("visual_hash", visualHash)
+                    if (latitude == null) putNull("latitude") else put("latitude", latitude)
+                    if (longitude == null) putNull("longitude") else put("longitude", longitude)
+                    put("complete", 1)
+                    put("error", "")
+                },
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+            if (visualHash != null) {
+                storeSimilarityAsset(
+                    db = db,
+                    assetId = "photo:$mediaUri",
+                    assetType = "similar_photo",
+                    mediaUri = mediaUri,
+                    sceneId = null,
+                    timestampMs = 0L,
+                    visualHash = visualHash,
+                    exactHash = exactHash
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun markSimilarityMediaFailed(mediaUri: String, reason: String) {
+        writableDatabase.insertWithOnConflict(
+            "similarity_media",
+            null,
+            ContentValues().apply {
+                put("media_uri", mediaUri)
+                put("complete", 1)
+                put("error", reason.take(180))
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun recordSimilarVideoScene(sceneId: Long, visualHash: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val scene = db.rawQuery(
+                "SELECT media_uri, timestamp_ms FROM video_scenes WHERE id=?",
+                arrayOf(sceneId.toString())
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) to cursor.getLong(1) else null
+            } ?: return
+            db.update(
+                "video_scenes",
+                ContentValues().apply {
+                    put("visual_hash", visualHash)
+                    put("similarity_indexed", 1)
+                    put("similarity_error", "")
+                },
+                "id=?",
+                arrayOf(sceneId.toString())
+            )
+            storeSimilarityAsset(
+                db = db,
+                assetId = "scene:$sceneId",
+                assetType = "similar_video_scene",
+                mediaUri = scene.first,
+                sceneId = sceneId,
+                timestampMs = scene.second,
+                visualHash = visualHash,
+                exactHash = null
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun markVideoSceneSimilarityFailed(sceneId: Long, reason: String) {
+        writableDatabase.update(
+            "video_scenes",
+            ContentValues().apply {
+                put("similarity_indexed", 1)
+                put("similarity_error", reason.take(180))
+            },
+            "id=?",
+            arrayOf(sceneId.toString())
+        )
+    }
+
+    private fun storeSimilarityAsset(
+        db: SQLiteDatabase,
+        assetId: String,
+        assetType: String,
+        mediaUri: String,
+        sceneId: Long?,
+        timestampMs: Long,
+        visualHash: String,
+        exactHash: String?
+    ) {
+        val candidates = findSimilarityCandidates(db, assetId, assetType, visualHash)
+            .filter { candidate ->
+                hammingDistance(candidate.visualHash, visualHash) <= SIMILARITY_HAMMING_THRESHOLD &&
+                    !(exactHash != null && exactHash == candidate.exactHash)
+            }
+        db.insertWithOnConflict(
+            "similarity_assets",
+            null,
+            ContentValues().apply {
+                put("asset_id", assetId)
+                put("asset_type", assetType)
+                put("media_uri", mediaUri)
+                if (sceneId == null) putNull("scene_id") else put("scene_id", sceneId)
+                put("timestamp_ms", timestampMs)
+                put("visual_hash", visualHash)
+                if (exactHash == null) putNull("exact_hash") else put("exact_hash", exactHash)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+        for (band in 0 until SIMILARITY_BAND_COUNT) {
+            db.insertWithOnConflict(
+                "similarity_bands",
+                null,
+                ContentValues().apply {
+                    put("asset_id", assetId)
+                    put("band_index", band)
+                    put("band_value", visualHash.substring(band * 2, band * 2 + 2))
+                },
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+        }
+        if (candidates.isEmpty()) return
+
+        val candidateGroups = candidates.associate { candidate ->
+            candidate.assetId to similarityGroupForAsset(db, candidate.assetId, assetType)
+        }
+        val existingGroups = candidateGroups.values.filterNotNull().distinct()
+        val groupId = if (existingGroups.isEmpty()) {
+            db.insert("similarity_groups", null, ContentValues().apply { put("group_type", assetType) })
+        } else {
+            val primary = existingGroups.minOrNull()!!
+            existingGroups.filter { it != primary }.forEach { other ->
+                db.update(
+                    "similarity_group_items",
+                    ContentValues().apply { put("group_id", primary) },
+                    "group_id=?",
+                    arrayOf(other.toString())
+                )
+                db.delete("similarity_groups", "id=?", arrayOf(other.toString()))
+            }
+            primary
+        }
+        if (groupId < 0L) return
+        candidates.forEach { candidate ->
+            if (candidateGroups[candidate.assetId] == null) {
+                db.insertWithOnConflict(
+                    "similarity_group_items",
+                    null,
+                    ContentValues().apply {
+                        put("group_id", groupId)
+                        put("asset_id", candidate.assetId)
+                    },
+                    SQLiteDatabase.CONFLICT_IGNORE
+                )
+            }
+        }
+        db.insertWithOnConflict(
+            "similarity_group_items",
+            null,
+            ContentValues().apply {
+                put("group_id", groupId)
+                put("asset_id", assetId)
+            },
+            SQLiteDatabase.CONFLICT_IGNORE
+        )
+    }
+
+    private fun findSimilarityCandidates(
+        db: SQLiteDatabase,
+        assetId: String,
+        assetType: String,
+        visualHash: String
+    ): List<SimilarityCandidate> {
+        val bands = (0 until SIMILARITY_BAND_COUNT).joinToString(" OR ") { "(b.band_index=? AND b.band_value=?)" }
+        val args = mutableListOf(assetType)
+        for (band in 0 until SIMILARITY_BAND_COUNT) {
+            args.add(band.toString())
+            args.add(visualHash.substring(band * 2, band * 2 + 2))
+        }
+        args.add(assetId)
+        return db.rawQuery(
+            """SELECT DISTINCT a.asset_id, a.visual_hash, a.exact_hash
+                FROM similarity_bands b JOIN similarity_assets a ON a.asset_id=b.asset_id
+                WHERE a.asset_type=? AND ($bands) AND a.asset_id<>?""",
+            args.toTypedArray()
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(
+                        SimilarityCandidate(
+                            assetId = cursor.getString(0),
+                            visualHash = cursor.getString(1),
+                            exactHash = if (cursor.isNull(2)) null else cursor.getString(2)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun similarityGroupForAsset(db: SQLiteDatabase, assetId: String, groupType: String): Long? =
+        db.rawQuery(
+            """SELECT gi.group_id FROM similarity_group_items gi
+                JOIN similarity_groups g ON g.id=gi.group_id
+                WHERE gi.asset_id=? AND g.group_type=? LIMIT 1""",
+            arrayOf(assetId, groupType)
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+
+    private fun hammingDistance(first: String, second: String): Int = try {
+        java.lang.Long.bitCount(
+            java.lang.Long.parseUnsignedLong(first, 16) xor java.lang.Long.parseUnsignedLong(second, 16)
+        )
+    } catch (_: NumberFormatException) {
+        Int.MAX_VALUE
+    }
+
+    fun similarMediaGroupsPage(offset: Int = 0, limit: Int = 16): SimilarMediaGroupsPage {
+        val safeLimit = limit.coerceAtLeast(1)
+        val groupRows = readableDatabase.rawQuery(
+            """SELECT group_key, group_type, item_count FROM (
+                SELECT 'exact:' || exact_hash AS group_key, 'exact_photo' AS group_type,
+                    COUNT(*) AS item_count, MIN(media_uri) AS sort_key
+                FROM similarity_media WHERE complete=1 AND exact_hash IS NOT NULL
+                GROUP BY exact_hash HAVING COUNT(*) > 1
+                UNION ALL
+                SELECT CAST(g.id AS TEXT) AS group_key, g.group_type AS group_type,
+                    COUNT(DISTINCT gi.asset_id) AS item_count, MIN(a.media_uri) AS sort_key
+                FROM similarity_groups g
+                JOIN similarity_group_items gi ON gi.group_id=g.id
+                JOIN similarity_assets a ON a.asset_id=gi.asset_id
+                GROUP BY g.id, g.group_type
+            ) ORDER BY group_type ASC, item_count DESC, sort_key ASC, group_key ASC LIMIT ? OFFSET ?""",
+            arrayOf((safeLimit + 1).toString(), offset.coerceAtLeast(0).toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(Triple(cursor.getString(0), cursor.getString(1), cursor.getInt(2)))
+            }
+        }
+        val groups = groupRows.take(safeLimit).map { (id, kind, _) ->
+            SimilarMediaGroup(id = id, kind = kind, items = similarMediaGroupItems(id, kind))
+        }
+        return SimilarMediaGroupsPage(groups, groupRows.size > safeLimit)
+    }
+
+    private fun similarMediaGroupItems(groupId: String, groupType: String): List<SimilarMediaItem> {
+        val mediaColumns = """m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
+            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
+            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed"""
+        val sql: String
+        val args: Array<String>
+        if (groupType == "exact_photo") {
+            sql = """SELECT $mediaColumns, NULL, 0, NULL, sm.exact_hash, sm.latitude, sm.longitude
+                FROM similarity_media sm JOIN media m ON m.uri=sm.media_uri
+                LEFT JOIN tags t ON t.media_uri=m.uri
+                WHERE sm.complete=1 AND sm.exact_hash=? GROUP BY m.uri
+                ORDER BY m.date_taken DESC, m.uri ASC"""
+            args = arrayOf(groupId.removePrefix("exact:"))
+        } else {
+            sql = """SELECT $mediaColumns, a.scene_id, COALESCE(v.timestamp_ms, 0), v.thumbnail_path,
+                    sm.exact_hash, sm.latitude, sm.longitude
+                FROM similarity_group_items gi
+                JOIN similarity_groups g ON g.id=gi.group_id
+                JOIN similarity_assets a ON a.asset_id=gi.asset_id
+                JOIN media m ON m.uri=a.media_uri
+                LEFT JOIN video_scenes v ON v.id=a.scene_id
+                LEFT JOIN similarity_media sm ON sm.media_uri=m.uri
+                LEFT JOIN tags t ON t.media_uri=m.uri
+                WHERE gi.group_id=? AND g.group_type=?
+                GROUP BY a.asset_id ORDER BY m.date_taken DESC, v.timestamp_ms ASC, m.uri ASC"""
+            args = arrayOf(groupId, groupType)
+        }
+        return readableDatabase.rawQuery(sql, args).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(
+                        SimilarMediaItem(
+                            media = cursor.toMediaEntry(),
+                            sceneId = if (cursor.isNull(14)) null else cursor.getLong(14),
+                            timestampMs = cursor.getLong(15),
+                            thumbnailPath = if (cursor.isNull(16)) null else cursor.getString(16),
+                            exactHash = if (cursor.isNull(17)) null else cursor.getString(17),
+                            latitude = if (cursor.isNull(18)) null else cursor.getDouble(18),
+                            longitude = if (cursor.isNull(19)) null else cursor.getDouble(19)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun createBackupTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS backup_selection (
+                media_uri TEXT PRIMARY KEY NOT NULL,
+                added_ms INTEGER NOT NULL
+            )""".trimIndent()
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS backup_queue (
+                media_uri TEXT PRIMARY KEY NOT NULL,
+                kind TEXT NOT NULL,
+                done INTEGER NOT NULL DEFAULT 0,
+                error TEXT NOT NULL DEFAULT ''
+            )""".trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS backup_queue_kind_idx ON backup_queue(kind, done)")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS backup_manifest (
+                path TEXT PRIMARY KEY NOT NULL,
+                kind TEXT NOT NULL,
+                media_uri TEXT NOT NULL DEFAULT '',
+                file_name TEXT NOT NULL DEFAULT '',
+                mime_type TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                sha256 TEXT NOT NULL DEFAULT '',
+                verified INTEGER NOT NULL DEFAULT 0
+            )""".trimIndent()
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS backup_state (
+                state_key TEXT PRIMARY KEY NOT NULL,
+                phase TEXT NOT NULL DEFAULT 'idle',
+                dest_tree_uri TEXT NOT NULL DEFAULT '',
+                backup_dir_uri TEXT NOT NULL DEFAULT '',
+                media_total INTEGER NOT NULL DEFAULT 0,
+                media_done INTEGER NOT NULL DEFAULT 0,
+                media_failed INTEGER NOT NULL DEFAULT 0,
+                thumb_total INTEGER NOT NULL DEFAULT 0,
+                thumb_done INTEGER NOT NULL DEFAULT 0,
+                thumb_failed INTEGER NOT NULL DEFAULT 0,
+                verify_total INTEGER NOT NULL DEFAULT 0,
+                verified_files INTEGER NOT NULL DEFAULT 0,
+                failed_files INTEGER NOT NULL DEFAULT 0,
+                current_label TEXT NOT NULL DEFAULT '',
+                error TEXT NOT NULL DEFAULT '',
+                cancel INTEGER NOT NULL DEFAULT 0,
+                started_ms INTEGER NOT NULL DEFAULT 0,
+                updated_ms INTEGER NOT NULL DEFAULT 0
+            )""".trimIndent()
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS backup_settings (
+                setting_key TEXT PRIMARY KEY NOT NULL,
+                text_value TEXT NOT NULL DEFAULT ''
+            )""".trimIndent()
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS backup_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dest_tree_uri TEXT NOT NULL,
+                dir_uri TEXT NOT NULL,
+                started_ms INTEGER NOT NULL,
+                finished_ms INTEGER NOT NULL,
+                media_count INTEGER NOT NULL DEFAULT 0,
+                thumb_count INTEGER NOT NULL DEFAULT 0,
+                verified_files INTEGER NOT NULL DEFAULT 0,
+                failed_files INTEGER NOT NULL DEFAULT 0,
+                cancelled INTEGER NOT NULL DEFAULT 0
+            )""".trimIndent()
+        )
+        db.execSQL(
+            "INSERT OR IGNORE INTO backup_state(state_key, phase) VALUES('current', 'idle')"
+        )
+    }
+
+    fun setBackupDestination(treeUri: String) {
+        writableDatabase.insertWithOnConflict(
+            "backup_settings",
+            null,
+            ContentValues().apply {
+                put("setting_key", "dest_tree_uri")
+                put("text_value", treeUri)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+        writableDatabase.update(
+            "backup_state",
+            ContentValues().apply { put("dest_tree_uri", treeUri) },
+            "state_key='current'",
+            null
+        )
+    }
+
+    fun backupDestination(): String = readableDatabase.rawQuery(
+        "SELECT text_value FROM backup_settings WHERE setting_key='dest_tree_uri'",
+        null
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else "" }
+
+    fun requestBackup() {
+        writableDatabase.insertWithOnConflict(
+            "backup_settings",
+            null,
+            ContentValues().apply {
+                put("setting_key", "backup_requested")
+                put("text_value", "1")
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun clearBackupRequest() {
+        writableDatabase.delete("backup_settings", "setting_key='backup_requested'", null)
+    }
+
+    fun isBackupRequested(): Boolean {
+        if (backupDestination().isBlank()) {
+            writableDatabase.delete("backup_settings", "setting_key='backup_requested'", null)
+            return false
+        }
+        return readableDatabase.rawQuery(
+            "SELECT text_value FROM backup_settings WHERE setting_key='backup_requested'",
+            null
+        ).use { cursor -> cursor.moveToFirst() && cursor.getString(0) == "1" }
+    }
+
+    fun backupState(): BackupState = readableDatabase.rawQuery(
+        """SELECT phase, dest_tree_uri, backup_dir_uri, media_total, media_done, media_failed,
+            thumb_total, thumb_done, thumb_failed, verified_files, failed_files, verify_total,
+            current_label, error, cancel, started_ms, updated_ms
+            FROM backup_state WHERE state_key='current'""",
+        null
+    ).use { cursor ->
+        if (cursor.moveToFirst()) {
+            BackupState(
+                phase = cursor.getString(0),
+                destTreeUri = cursor.getString(1),
+                backupDirUri = cursor.getString(2),
+                mediaTotal = cursor.getInt(3),
+                mediaDone = cursor.getInt(4),
+                mediaFailed = cursor.getInt(5),
+                thumbTotal = cursor.getInt(6),
+                thumbDone = cursor.getInt(7),
+                thumbFailed = cursor.getInt(8),
+                verifiedFiles = cursor.getInt(9),
+                failedFiles = cursor.getInt(10),
+                verifyTotal = cursor.getInt(11),
+                currentLabel = cursor.getString(12),
+                error = cursor.getString(13),
+                cancelled = cursor.getInt(14) != 0,
+                startedMs = cursor.getLong(15),
+                updatedMs = cursor.getLong(16)
+            )
+        } else {
+            BackupState()
+        }
+    }
+
+    private fun updateBackupState(values: ContentValues) {
+        values.put("updated_ms", System.currentTimeMillis())
+        writableDatabase.update("backup_state", values, "state_key='current'", null)
+    }
+
+    fun cancelBackup() {
+        updateBackupState(ContentValues().apply { put("cancel", 1) })
+    }
+
+    fun beginBackupRun(destTreeUri: String, mediaTotal: Int, thumbTotal: Int) {
+        writableDatabase.beginTransaction()
+        try {
+            writableDatabase.delete("backup_queue", null, null)
+            writableDatabase.delete("backup_manifest", null, null)
+            writableDatabase.execSQL(
+                """INSERT INTO backup_queue(media_uri, kind, done, error)
+                    SELECT uri, 'media', 0, '' FROM backup_selection
+                    UNION ALL
+                    SELECT uri, 'thumb', 0, '' FROM media"""
+            )
+            updateBackupState(
+                ContentValues().apply {
+                    put("phase", "preparing")
+                    put("dest_tree_uri", destTreeUri)
+                    put("backup_dir_uri", "")
+                    put("media_total", mediaTotal)
+                    put("media_done", 0)
+                    put("media_failed", 0)
+                    put("thumb_total", thumbTotal)
+                    put("thumb_done", 0)
+                    put("thumb_failed", 0)
+                    put("verify_total", 0)
+                    put("verified_files", 0)
+                    put("failed_files", 0)
+                    put("current_label", "")
+                    put("error", "")
+                    put("cancel", 0)
+                    put("started_ms", System.currentTimeMillis())
+                }
+            )
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+    }
+
+    fun setBackupPhase(phase: String, label: String = "") {
+        updateBackupState(
+            ContentValues().apply {
+                put("phase", phase)
+                put("current_label", label)
+                if (phase != "idle" && phase != "done" && phase != "failed") put("error", "")
+            }
+        )
+    }
+
+    fun setBackupDir(dirUri: String) {
+        updateBackupState(ContentValues().apply { put("backup_dir_uri", dirUri) })
+    }
+
+    fun setBackupVerifyTotal(total: Int) {
+        updateBackupState(ContentValues().apply { put("verify_total", total) })
+    }
+
+    fun setBackupError(reason: String) {
+        updateBackupState(
+            ContentValues().apply {
+                put("phase", "failed")
+                put("error", reason.take(180))
+            }
+        )
+    }
+
+    fun isBackupCancelRequested(): Boolean = readableDatabase.rawQuery(
+        "SELECT cancel FROM backup_state WHERE state_key='current'",
+        null
+    ).use { cursor -> cursor.moveToFirst() && cursor.getInt(0) != 0 }
+
+    fun finishBackupRun(cancelled: Boolean, errorMessage: String) {
+        val state = backupState()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.insert(
+                "backup_history",
+                null,
+                ContentValues().apply {
+                    put("dest_tree_uri", state.destTreeUri)
+                    put("dir_uri", state.backupDirUri)
+                    put("started_ms", state.startedMs)
+                    put("finished_ms", System.currentTimeMillis())
+                    put("media_count", state.mediaDone)
+                    put("thumb_count", state.thumbDone)
+                    put("verified_files", state.verifiedFiles)
+                    put("failed_files", state.failedFiles)
+                    put("cancelled", if (cancelled) 1 else 0)
+                }
+            )
+            db.delete("backup_queue", null, null)
+            updateBackupState(
+                ContentValues().apply {
+                    put("phase", "idle")
+                    put("current_label", "")
+                    put("cancel", 0)
+                    put("error", errorMessage)
+                    if (!cancelled) put("backup_dir_uri", "")
+                }
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun nextBackupQueueBatch(kind: String, limit: Int): List<String> = readableDatabase.rawQuery(
+        "SELECT media_uri FROM backup_queue WHERE kind=? AND done=0 ORDER BY media_uri LIMIT ?",
+        arrayOf(kind, limit.toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(cursor.getString(0))
+        }
+    }
+
+    fun markBackupQueueDone(uri: String, kind: String, error: String) {
+        writableDatabase.update(
+            "backup_queue",
+            ContentValues().apply {
+                put("done", 1)
+                put("error", error.take(180))
+            },
+            "media_uri=? AND kind=?",
+            arrayOf(uri, kind)
+        )
+        val failed = error.isNotBlank()
+        val column = when (kind) {
+            "media" -> if (failed) "media_failed" else "media_done"
+            else -> if (failed) "thumb_failed" else "thumb_done"
+        }
+        val db = writableDatabase
+        db.execSQL("UPDATE backup_state SET $column=$column+1 WHERE state_key='current'")
+    }
+
+    fun pendingBackupQueueCount(kind: String): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM backup_queue WHERE kind=? AND done=0",
+        arrayOf(kind)
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    fun pendingVerifyCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM backup_manifest WHERE verified=0",
+        null
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    fun deleteBackupManifestKind(kind: String) {
+        writableDatabase.delete("backup_manifest", "kind=?", arrayOf(kind))
+    }
+
+    fun mediaByUri(uri: String): MediaEntry? = readableDatabase.rawQuery(
+        """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
+            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
+            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
+            FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
+            WHERE m.uri=? GROUP BY m.uri""",
+        arrayOf(uri)
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.toMediaEntry() else null }
+
+    fun tagsForMedia(uri: String): List<Pair<String, Float>> = readableDatabase.rawQuery(
+        "SELECT label, confidence FROM tags WHERE media_uri=? ORDER BY confidence DESC, label",
+        arrayOf(uri)
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(cursor.getString(0) to cursor.getFloat(1))
+        }
+    }
+
+    fun insertBackupManifestItem(item: BackupManifestItem) {
+        writableDatabase.insertWithOnConflict(
+            "backup_manifest",
+            null,
+            ContentValues().apply {
+                put("path", item.path)
+                put("kind", item.kind)
+                put("media_uri", item.mediaUri)
+                put("file_name", item.fileName)
+                put("mime_type", item.mimeType)
+                put("size_bytes", item.sizeBytes)
+                put("sha256", item.sha256)
+                put("verified", 0)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun nextBackupVerifyBatch(limit: Int): List<BackupManifestItem> = readableDatabase.rawQuery(
+        """SELECT path, kind, media_uri, file_name, mime_type, size_bytes, sha256, verified
+            FROM backup_manifest WHERE verified=0 ORDER BY path LIMIT ?""",
+        arrayOf(limit.toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(cursor.toBackupManifestItem())
+        }
+    }
+
+    fun markBackupVerified(path: String, ok: Boolean) {
+        writableDatabase.update(
+            "backup_manifest",
+            ContentValues().apply { put("verified", if (ok) 1 else -1) },
+            "path=?",
+            arrayOf(path)
+        )
+        val column = if (ok) "verified_files" else "failed_files"
+        writableDatabase.execSQL("UPDATE backup_state SET $column=$column+1 WHERE state_key='current'")
+    }
+
+    fun verifiedBackupCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM backup_manifest WHERE verified=1",
+        null
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    fun allBackupManifestItems(): List<BackupManifestItem> = readableDatabase.rawQuery(
+        """SELECT path, kind, media_uri, file_name, mime_type, size_bytes, sha256, verified
+            FROM backup_manifest ORDER BY path""",
+        null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(cursor.toBackupManifestItem())
+        }
+    }
+
+    private fun android.database.Cursor.toBackupManifestItem(): BackupManifestItem = BackupManifestItem(
+        path = getString(0),
+        kind = getString(1),
+        mediaUri = getString(2),
+        fileName = getString(3),
+        mimeType = getString(4),
+        sizeBytes = getLong(5),
+        sha256 = getString(6),
+        verified = getInt(7) == 1
+    )
+
+    fun toggleBackupSelection(mediaUri: String) {
+        val exists = readableDatabase.rawQuery(
+            "SELECT 1 FROM backup_selection WHERE media_uri=?",
+            arrayOf(mediaUri)
+        ).use { it.moveToFirst() }
+        if (exists) {
+            writableDatabase.delete("backup_selection", "media_uri=?", arrayOf(mediaUri))
+        } else {
+            writableDatabase.insertWithOnConflict(
+                "backup_selection",
+                null,
+                ContentValues().apply {
+                    put("media_uri", mediaUri)
+                    put("added_ms", System.currentTimeMillis())
+                },
+                SQLiteDatabase.CONFLICT_IGNORE
+            )
+        }
+    }
+
+    fun clearBackupSelection() {
+        writableDatabase.delete("backup_selection", null, null)
+    }
+
+    fun backupSelectionCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM backup_selection",
+        null
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    fun backupSelectionPage(offset: Int = 0, limit: Int = 60): BackupSelectionPage {
+        val safeLimit = limit.coerceAtLeast(1)
+        val rows = readableDatabase.rawQuery(
+            """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
+                m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
+                COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed,
+                (SELECT 1 FROM backup_selection s WHERE s.media_uri=m.uri)
+                FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
+                GROUP BY m.uri ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
+            arrayOf((safeLimit + 1).toString(), offset.coerceAtLeast(0).toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(cursor.toMediaEntry() to (cursor.getInt(14) != 0))
+                }
+            }
+        }
+        return BackupSelectionPage(
+            entries = rows.take(safeLimit).map { it.first },
+            selectedUris = rows.filter { it.second }.map { it.first.uri }.toSet(),
+            selectedCount = backupSelectionCount(),
+            hasMore = rows.size > safeLimit
+        )
+    }
+
+    fun backupHistory(limit: Int = 3): List<BackupHistoryEntry> = readableDatabase.rawQuery(
+        """SELECT id, dir_uri, started_ms, finished_ms, media_count, thumb_count,
+            verified_files, failed_files, cancelled FROM backup_history
+            ORDER BY id DESC LIMIT ?""",
+        arrayOf(limit.toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(
+                    BackupHistoryEntry(
+                        id = cursor.getLong(0),
+                        dirUri = cursor.getString(1),
+                        startedMs = cursor.getLong(2),
+                        finishedMs = cursor.getLong(3),
+                        mediaCount = cursor.getInt(4),
+                        thumbCount = cursor.getInt(5),
+                        verifiedFiles = cursor.getInt(6),
+                        failedFiles = cursor.getInt(7),
+                        cancelled = cursor.getInt(8) != 0
+                    )
+                )
+            }
+        }
     }
 
     private fun scalar(sql: String): Int = readableDatabase.rawQuery(sql, null).use {
