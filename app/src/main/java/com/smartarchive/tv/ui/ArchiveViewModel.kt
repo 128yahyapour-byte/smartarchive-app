@@ -16,6 +16,9 @@ import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.MediaPage
 import com.smartarchive.tv.data.PersonCluster
 import com.smartarchive.tv.data.PersonFacesPage
+import com.smartarchive.tv.data.PlaceProgress
+import com.smartarchive.tv.data.PlaceSuggestionsPage
+import com.smartarchive.tv.data.PlacesPage
 import com.smartarchive.tv.data.RestoreItem
 import com.smartarchive.tv.data.RestoreManifest
 import com.smartarchive.tv.data.RestoreProgress
@@ -24,12 +27,16 @@ import com.smartarchive.tv.data.SearchMediaResult
 import com.smartarchive.tv.data.SearchOptions
 import com.smartarchive.tv.data.SimilarMediaGroupsPage
 import com.smartarchive.tv.data.SimilarityProgress
+import com.smartarchive.tv.data.SlideshowPage
+import com.smartarchive.tv.data.SlideshowSource
+import com.smartarchive.tv.data.SlideshowState
 import com.smartarchive.tv.data.VideoScenePage
 import com.smartarchive.tv.data.VideoSceneProgress
 import com.smartarchive.tv.data.VideoSceneVideosPage
 import com.smartarchive.tv.processing.ArchiveScheduler
 import com.smartarchive.tv.processing.BackupRestore
 import com.smartarchive.tv.processing.BackupScheduler
+import com.smartarchive.tv.processing.PlacesScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -56,6 +63,7 @@ data class ArchiveUiState(
     val restoreManifest: RestoreManifest? = null,
     val restoreProgress: RestoreProgress? = null,
     val restoreMessage: String = "",
+    val placeProgress: PlaceProgress = PlaceProgress(),
     val counts: ArchiveCounts = ArchiveCounts(0, 0, 0),
     val message: String = ""
 )
@@ -77,6 +85,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             val videoSceneProgress = database.videoSceneProgress()
             val similarityProgress = database.similarityProgress()
             val backup = database.backupState()
+            val placeProgress = database.placeProgress()
             val counts = database.counts()
             _state.value = _state.value.copy(
                 media = page.entries,
@@ -88,6 +97,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 videoSceneProgress = videoSceneProgress,
                 similarityProgress = similarityProgress,
                 backup = backup,
+                placeProgress = placeProgress,
                 counts = counts
             )
         }
@@ -199,6 +209,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             if (database.hasSources()) ArchiveScheduler.schedule(getApplication())
             if (database.backupState().isActive) BackupScheduler.schedule(getApplication())
+            if (database.pendingPlacesWork()) PlacesScheduler.schedule(getApplication())
             refresh(resetMedia = true)
         }
     }
@@ -253,6 +264,34 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         database.similarMediaGroupsPage(offset)
     }
 
+    suspend fun slideshowPage(
+        source: SlideshowSource,
+        offset: Int,
+        limit: Int,
+        randomOrder: Boolean
+    ): SlideshowPage = withContext(Dispatchers.IO) {
+        database.slideshowPage(source, offset, limit, randomOrder)
+    }
+
+    suspend fun slideshowState(sourceKey: String): SlideshowState? = withContext(Dispatchers.IO) {
+        database.slideshowState(sourceKey)
+    }
+
+    suspend fun slideshowPosition(source: SlideshowSource, mediaUri: String, randomOrder: Boolean): Int? =
+        withContext(Dispatchers.IO) { database.slideshowPosition(source, mediaUri, randomOrder) }
+
+    fun saveSlideshowState(
+        sourceKey: String,
+        currentPosition: Int,
+        mediaUri: String,
+        intervalSeconds: Int,
+        randomOrder: Boolean
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.saveSlideshowState(sourceKey, currentPosition, mediaUri, intervalSeconds, randomOrder)
+        }
+    }
+
     fun setVideoSceneProcessingPaused(paused: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             database.setVideoSceneProcessingPaused(paused)
@@ -265,6 +304,45 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             val backup = database.backupState()
             _state.value = _state.value.copy(backup = backup)
+        }
+    }
+
+    fun refreshPlaceProgress() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val placeProgress = database.placeProgress()
+            _state.value = _state.value.copy(placeProgress = placeProgress)
+        }
+    }
+
+    fun startPlaceScan() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (database.pendingPlacesWork()) PlacesScheduler.schedule(getApplication())
+        }
+    }
+
+    suspend fun placesPage(offset: Int): PlacesPage = withContext(Dispatchers.IO) {
+        database.placesPage(offset, limit = 24)
+    }
+
+    suspend fun placeMedia(placeId: Long, offset: Int): MediaPage = withContext(Dispatchers.IO) {
+        database.placeMediaPage(placeId, offset)
+    }
+
+    suspend fun placeSuggestions(placeId: Long, offset: Int): PlaceSuggestionsPage = withContext(Dispatchers.IO) {
+        database.placeSuggestionsPage(placeId, offset)
+    }
+
+    fun acceptPlaceSuggestion(mediaUri: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.acceptPlaceSuggestion(mediaUri)
+            refreshPlaceProgress()
+        }
+    }
+
+    fun dismissPlaceSuggestion(mediaUri: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.dismissPlaceSuggestion(mediaUri)
+            refreshPlaceProgress()
         }
     }
 

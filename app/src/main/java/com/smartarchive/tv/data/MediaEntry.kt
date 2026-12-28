@@ -204,3 +204,45 @@ data class SimilarMediaGroupsPage(
     val groups: List<SimilarMediaGroup>,
     val hasMore: Boolean
 )
+
+
+
+data class SlideshowSource(
+    val kind: String,
+    val collectionId: Long? = null,
+    val criteria: SearchCriteria = SearchCriteria()
+) {
+    val key: String
+        get() = when (kind) {
+            "collection" -> "collection:${collectionId ?: -1L}"
+            "search" -> "search:" + listOf(
+                criteria.query,
+                criteria.personId?.toString(),
+                criteria.label,
+                criteria.dateKey,
+                criteria.dateFrom?.toString(),
+                criteria.dateUntil?.toString(),
+                criteria.mediaType
+            ).joinToString("") { value -> value?.let { "1${it.length}:$it" } ?: "0:" }
+            else -> "gallery"
+        }
+
+    companion object {
+        fun gallery() = SlideshowSource("gallery")
+        fun collection(id: Long) = SlideshowSource("collection", collectionId = id)
+        fun search(criteria: SearchCriteria) = SlideshowSource("search", criteria = criteria)
+    }
+}
+
+data class SlideshowState(
+    val sourceKey: String,
+    val currentPosition: Int,
+    val mediaUri: String,
+    val intervalSeconds: Int,
+    val randomOrder: Boolean
+)
+
+data class SlideshowPage(
+    val entries: List<MediaEntry>,
+    val totalCount: Int
+)

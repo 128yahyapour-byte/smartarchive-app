@@ -88,6 +88,9 @@ import com.smartarchive.tv.data.MediaPage
 import com.smartarchive.tv.data.PersonCluster
 import com.smartarchive.tv.data.PersonFace
 import com.smartarchive.tv.data.PersonFacesPage
+import com.smartarchive.tv.data.PlaceProgress
+import com.smartarchive.tv.data.PlaceSuggestionsPage
+import com.smartarchive.tv.data.PlacesPage
 import com.smartarchive.tv.data.RestoreItem
 import com.smartarchive.tv.data.RestoreManifest
 import com.smartarchive.tv.data.RestoreProgress
@@ -98,6 +101,9 @@ import com.smartarchive.tv.data.SimilarMediaGroup
 import com.smartarchive.tv.data.SimilarMediaGroupsPage
 import com.smartarchive.tv.data.SimilarMediaItem
 import com.smartarchive.tv.data.SimilarityProgress
+import com.smartarchive.tv.data.SlideshowPage
+import com.smartarchive.tv.data.SlideshowSource
+import com.smartarchive.tv.data.SlideshowState
 import com.smartarchive.tv.data.VideoScene
 import com.smartarchive.tv.data.VideoScenePage
 import com.smartarchive.tv.data.VideoSceneProgress
@@ -177,6 +183,10 @@ fun ArchiveScreen(
     onSetVideoSceneProcessingPaused: (Boolean) -> Unit,
     similarityProgress: SimilarityProgress,
     loadSimilarMediaGroups: suspend (Int) -> SimilarMediaGroupsPage,
+    loadSlideshowPage: suspend (SlideshowSource, Int, Int, Boolean) -> SlideshowPage,
+    loadSlideshowState: suspend (String) -> SlideshowState?,
+    findSlideshowPosition: suspend (SlideshowSource, String, Boolean) -> Int?,
+    saveSlideshowState: (String, Int, String, Int, Boolean) -> Unit,
     backupState: BackupState,
     restoreManifest: RestoreManifest?,
     restoreProgress: RestoreProgress?,
@@ -190,7 +200,15 @@ fun ArchiveScreen(
     onPickRestoreSource: () -> Unit,
     onPickRestoreDestination: ((Uri) -> Unit) -> Unit,
     onRestore: (String, Uri, List<RestoreItem>) -> Unit,
-    onRefreshBackup: () -> Unit
+    onRefreshBackup: () -> Unit,
+    placeProgress: PlaceProgress,
+    loadPlaces: suspend (Int) -> PlacesPage,
+    loadPlaceMedia: suspend (Long, Int) -> MediaPage,
+    loadPlaceSuggestions: suspend (Long, Int) -> PlaceSuggestionsPage,
+    onAcceptPlaceSuggestion: (String) -> Unit,
+    onDismissPlaceSuggestion: (String) -> Unit,
+    onOpenPlaces: () -> Unit,
+    onRefreshPlaces: () -> Unit
 ) {
     var showCollections by remember { mutableStateOf(false) }
     var showPeople by remember { mutableStateOf(false) }
@@ -198,6 +216,8 @@ fun ArchiveScreen(
     var showVideoScenes by remember { mutableStateOf(false) }
     var showSimilarMedia by remember { mutableStateOf(false) }
     var showBackup by remember { mutableStateOf(false) }
+    var showPlaces by remember { mutableStateOf(false) }
+    var slideshowSource by remember { mutableStateOf<SlideshowSource?>(null) }
     var currentPerson by remember { mutableStateOf<PersonCluster?>(null) }
     var currentCollection by remember { mutableStateOf<ArchiveCollection?>(null) }
     var collectionMedia by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
@@ -261,6 +281,12 @@ fun ArchiveScreen(
                     )
                 }
                 Text("${state.counts.media} فایل", color = Mint, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                if (!showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && currentCollection == null) {
+                    OutlinedButton(
+                        onClick = { slideshowSource = SlideshowSource.gallery() },
+                        enabled = state.counts.media > 0
+                    ) { Text("نمایش اسلایدی") }
+                }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -288,13 +314,14 @@ fun ArchiveScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup, onClick = {
+                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces, onClick = {
                     showCollections = false
                     showPeople = false
                     showSearch = false
                     showVideoScenes = false
                     showSimilarMedia = false
                     showBackup = false
+                    showPlaces = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -305,6 +332,7 @@ fun ArchiveScreen(
                     showVideoScenes = false
                     showSimilarMedia = false
                     showBackup = false
+                    showPlaces = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -315,6 +343,7 @@ fun ArchiveScreen(
                     showVideoScenes = false
                     showSimilarMedia = false
                     showBackup = false
+                    showPlaces = false
                     currentCollection = null
                     currentPerson = null
                 })
@@ -325,6 +354,7 @@ fun ArchiveScreen(
                     showVideoScenes = false
                     showSimilarMedia = false
                     showBackup = false
+                    showPlaces = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -335,6 +365,7 @@ fun ArchiveScreen(
                     showCollections = false
                     showSimilarMedia = false
                     showBackup = false
+                    showPlaces = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -345,11 +376,24 @@ fun ArchiveScreen(
                     showPeople = false
                     showCollections = false
                     showBackup = false
+                    showPlaces = false
                     currentPerson = null
                     currentCollection = null
                 })
                 SectionButton("پشتیبان", selected = showBackup, onClick = {
                     showBackup = true
+                    showSimilarMedia = false
+                    showVideoScenes = false
+                    showSearch = false
+                    showPeople = false
+                    showCollections = false
+                    showPlaces = false
+                    currentPerson = null
+                    currentCollection = null
+                })
+                SectionButton("مکان‌ها", selected = showPlaces, onClick = {
+                    showPlaces = true
+                    showBackup = false
                     showSimilarMedia = false
                     showVideoScenes = false
                     showSearch = false
@@ -364,6 +408,10 @@ fun ArchiveScreen(
                 if (currentCollection != null) {
                     OutlinedButton(onClick = { currentCollection = null }) { Text("بازگشت به مجموعه‌ها") }
                     Text(currentCollection?.name.orEmpty(), color = Paper, fontSize = 20.sp, modifier = Modifier.align(Alignment.CenterVertically))
+                    OutlinedButton(
+                        onClick = { currentCollection?.let { slideshowSource = SlideshowSource.collection(it.id) } },
+                        enabled = (currentCollection?.itemCount ?: 0) > 0
+                    ) { Text("نمایش اسلایدی") }
                 }
                 if (showPeople && currentPerson != null) {
                     OutlinedButton(onClick = { currentPerson = null }) { Text("بازگشت به افراد") }
@@ -401,7 +449,8 @@ fun ArchiveScreen(
                     onSearch = onSearch,
                     onLoadMore = onLoadMoreSearch,
                     onOpen = { openMedia(it) },
-                    onCorrectLabels = onCorrectLabels
+                    onCorrectLabels = onCorrectLabels,
+                    onStartSlideshow = { slideshowSource = SlideshowSource.search(searchCriteria) }
                 )
                 showVideoScenes -> VideoScenesView(
                     progress = videoSceneProgress,
@@ -431,6 +480,17 @@ fun ArchiveScreen(
                     onPickRestoreDestination = onPickRestoreDestination,
                     onRestore = onRestore,
                     onRefresh = onRefreshBackup
+                )
+                showPlaces -> PlacesView(
+                    progress = placeProgress,
+                    loadPlaces = loadPlaces,
+                    loadPlaceMedia = loadPlaceMedia,
+                    loadPlaceSuggestions = loadPlaceSuggestions,
+                    onAcceptSuggestion = onAcceptPlaceSuggestion,
+                    onDismissSuggestion = onDismissPlaceSuggestion,
+                    onOpen = { entry -> openMedia(entry) },
+                    onStarted = onOpenPlaces,
+                    onRefresh = onRefreshPlaces
                 )
                 state.media.isEmpty() -> EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
                 showCollections && currentCollection == null -> CollectionsView(
@@ -497,6 +557,17 @@ fun ArchiveScreen(
                 onAddToCollection(id, entry.uri)
                 collectionTarget = null
             }
+        )
+    }
+
+    slideshowSource?.let { source ->
+        SlideshowDialog(
+            source = source,
+            loadPage = loadSlideshowPage,
+            loadState = loadSlideshowState,
+            findPosition = findSlideshowPosition,
+            saveState = saveSlideshowState,
+            onDismiss = { slideshowSource = null }
         )
     }
 }
@@ -1228,7 +1299,8 @@ private fun SearchView(
     onSearch: (SearchCriteria) -> Unit,
     onLoadMore: suspend () -> Unit,
     onOpen: (MediaEntry) -> Unit,
-    onCorrectLabels: (String, Map<String, String?>) -> Unit
+    onCorrectLabels: (String, Map<String, String?>) -> Unit,
+    onStartSlideshow: () -> Unit
 ) {
     var showPeoplePicker by remember { mutableStateOf(false) }
     var showLabelPicker by remember { mutableStateOf(false) }
@@ -1282,6 +1354,9 @@ private fun SearchView(
                 Text("تاریخ: ${selectedDate?.label ?: "همهٔ تاریخ‌ها"}")
             }
             OutlinedButton(onClick = { showTypePicker = true }) { Text("نوع: $mediaTypeLabel") }
+            OutlinedButton(onClick = onStartSlideshow, enabled = results.isNotEmpty() && !loading) {
+                Text("نمایش اسلایدی")
+            }
             TextButton(
                 onClick = { onSearch(SearchCriteria()) },
                 enabled = criteria != SearchCriteria()

@@ -10,7 +10,7 @@ import java.util.Date
 import java.util.GregorianCalendar
 import java.util.Locale
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 6) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 8) {
     private data class ExistingFace(
         val id: Long,
         val left: Float,
@@ -31,6 +31,15 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
+            """CREATE TABLE places (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                latitude REAL NOT NULL,
+                longitude REAL NOT NULL,
+                created_ms INTEGER NOT NULL
+            )""".trimIndent()
+        )
+        db.execSQL(
             """CREATE TABLE media (
                 uri TEXT PRIMARY KEY NOT NULL,
                 name TEXT NOT NULL,
@@ -44,7 +53,11 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 face_count INTEGER NOT NULL DEFAULT -1,
                 analyzed INTEGER NOT NULL DEFAULT 0,
                 faces_indexed INTEGER NOT NULL DEFAULT 0,
-                analysis_error TEXT NOT NULL DEFAULT ''
+                analysis_error TEXT NOT NULL DEFAULT '',
+                place_scanned INTEGER NOT NULL DEFAULT 0,
+                latitude REAL,
+                longitude REAL,
+                place_id INTEGER
             )""".trimIndent()
         )
         db.execSQL("CREATE INDEX media_date_idx ON media(date_taken DESC)")
@@ -102,6 +115,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         createVideoSceneTables(db)
         createSimilarityTables(db)
         createBackupTables(db)
+        createPlaceTables(db)
+        createSlideshowTables(db)
         db.execSQL("PRAGMA foreign_keys=ON")
     }
 
@@ -114,6 +129,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         if (oldVersion < 4) createVideoSceneTables(db)
         if (oldVersion < 5) createSimilarityTables(db)
         if (oldVersion < 6) createBackupTables(db)
+        if (oldVersion < 7) createPlaceTables(db)
+        if (oldVersion < 8) createSlideshowTables(db)
     }
 
     private fun createSearchIndexes(db: SQLiteDatabase) {
@@ -217,6 +234,30 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             )""".trimIndent()
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS similarity_group_items_asset_idx ON similarity_group_items(asset_id)")
+    }
+
+    private fun createSlideshowTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS slideshow_state (
+                source_key TEXT PRIMARY KEY NOT NULL,
+                current_position INTEGER NOT NULL DEFAULT 0,
+                media_uri TEXT NOT NULL DEFAULT '',
+                interval_seconds INTEGER NOT NULL DEFAULT 10,
+                random_order INTEGER NOT NULL DEFAULT 0,
+                updated_ms INTEGER NOT NULL DEFAULT 0
+            )""".trimIndent()
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS slideshow_items (
+                source_key TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                media_uri TEXT NOT NULL,
+                PRIMARY KEY(source_key, position),
+                UNIQUE(source_key, media_uri),
+                FOREIGN KEY(media_uri) REFERENCES media(uri) ON DELETE CASCADE
+            )""".trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS slideshow_items_media_idx ON slideshow_items(media_uri)")
     }
 
     private fun ensureColumn(db: SQLiteDatabase, table: String, column: String, definition: String) {
@@ -1973,6 +2014,480 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 )
             }
         }
+    }
+
+    private fun createPlaceTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS places (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                latitude REAL NOT NULL,
+                longitude REAL NOT NULL,
+                created_ms INTEGER NOT NULL
+            )""".trimIndent()
+        )
+        addMediaPlaceColumns(db)
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS place_suggestions (
+                media_uri TEXT PRIMARY KEY NOT NULL,
+                place_id INTEGER NOT NULL,
+                status INTEGER NOT NULL DEFAULT 0
+            )""".trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS media_place_idx ON media(place_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS media_place_scanned_idx ON media(place_scanned)")
+    }
+
+    private fun addMediaPlaceColumns(db: SQLiteDatabase) {
+        val columns = mutableListOf<String>()
+        db.rawQuery("PRAGMA table_info(media)", null).use { rows ->
+            while (rows.moveToNext()) columns.add(rows.getString(1))
+        }
+        if (!columns.contains("place_scanned")) {
+            db.execSQL("ALTER TABLE media ADD COLUMN place_scanned INTEGER NOT NULL DEFAULT 0")
+        }
+        if (!columns.contains("latitude")) db.execSQL("ALTER TABLE media ADD COLUMN latitude REAL")
+        if (!columns.contains("longitude")) db.execSQL("ALTER TABLE media ADD COLUMN longitude REAL")
+        if (!columns.contains("place_id")) db.execSQL("ALTER TABLE media ADD COLUMN place_id INTEGER")
+    }
+
+    fun placeProgress(): PlaceProgress {
+        val imagesTotal = scalar("SELECT COUNT(*) FROM media WHERE mime_type LIKE 'image/%'")
+        val imagesScanned = scalar("SELECT COUNT(*) FROM media WHERE mime_type LIKE 'image/%' AND place_scanned=1")
+        val imagesLocated = scalar("SELECT COUNT(*) FROM media WHERE place_scanned=1 AND latitude IS NOT NULL")
+        val assignedCount = scalar("SELECT COUNT(*) FROM media WHERE place_id IS NOT NULL")
+        val pendingAssign = scalar(
+            "SELECT COUNT(*) FROM media WHERE place_scanned=1 AND latitude IS NOT NULL AND place_id IS NULL"
+        )
+        val pendingSuggest = scalar(
+            """SELECT COUNT(*) FROM media WHERE place_scanned=1 AND latitude IS NULL AND place_id IS NULL
+                AND date_taken>0 AND (SELECT COUNT(*) FROM places)>0 AND NOT EXISTS (
+                    SELECT 1 FROM place_suggestions s WHERE s.media_uri=media.uri
+                )"""
+        )
+        val totalPlaces = scalar("SELECT COUNT(*) FROM places")
+        return PlaceProgress(
+            imagesTotal = imagesTotal,
+            imagesScanned = imagesScanned,
+            imagesLocated = imagesLocated,
+            assignedCount = assignedCount,
+            pendingAssign = pendingAssign,
+            pendingSuggest = pendingSuggest,
+            totalPlaces = totalPlaces
+        )
+    }
+
+    fun pendingPlacesWork(): Boolean {
+        val progress = placeProgress()
+        return progress.isWorking
+    }
+
+    fun nextPlaceExifBatch(limit: Int): List<String> = readableDatabase.rawQuery(
+        "SELECT uri FROM media WHERE mime_type LIKE 'image/%' AND place_scanned=0 ORDER BY uri LIMIT ?",
+        arrayOf(limit.toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(cursor.getString(0))
+        }
+    }
+
+    fun markPlaceScanned(uri: String, latitude: Double?, longitude: Double?) {
+        val values = ContentValues().apply {
+            put("place_scanned", 1)
+            if (latitude != null && longitude != null) {
+                put("latitude", latitude)
+                put("longitude", longitude)
+            } else {
+                putNull("latitude")
+                putNull("longitude")
+            }
+        }
+        writableDatabase.update("media", values, "uri=? AND place_scanned=0", arrayOf(uri))
+    }
+
+    fun nextPlaceClusterBatch(limit: Int): List<Pair<String, Pair<Double, Double>>> = readableDatabase.rawQuery(
+        """SELECT uri, latitude, longitude FROM media
+            WHERE place_scanned=1 AND latitude IS NOT NULL AND place_id IS NULL
+            ORDER BY date_taken ASC, uri LIMIT ?""",
+        arrayOf(limit.toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(cursor.getString(0) to Pair(cursor.getDouble(1), cursor.getDouble(2)))
+            }
+        }
+    }
+
+    fun assignPlace(mediaUri: String, placeId: Long) {
+        writableDatabase.update(
+            "media",
+            ContentValues().apply { put("place_id", placeId) },
+            "uri=? AND place_id IS NULL",
+            arrayOf(mediaUri)
+        )
+    }
+
+    fun createPlace(name: String, latitude: Double, longitude: Double): Long {
+        val existing = readableDatabase.rawQuery(
+            "SELECT id FROM places WHERE name=? LIMIT 1",
+            arrayOf(name)
+        ).use { if (it.moveToFirst()) it.getLong(0) else null }
+        if (existing != null) return existing
+        return writableDatabase.insert(
+            "places",
+            null,
+            ContentValues().apply {
+                put("name", name)
+                put("latitude", latitude)
+                put("longitude", longitude)
+                put("created_ms", System.currentTimeMillis())
+            }
+        )
+    }
+
+    fun placeCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM places",
+        null
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    data class PlaceTimeWindow(val placeId: Long, val earliestMs: Long, val latestMs: Long)
+
+    fun placeTimeWindows(): List<PlaceTimeWindow> = readableDatabase.rawQuery(
+        """SELECT m.place_id, MIN(m.date_taken), MAX(m.date_taken)
+            FROM media m WHERE m.place_id IS NOT NULL AND m.date_taken>0
+            GROUP BY m.place_id""",
+        null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(PlaceTimeWindow(cursor.getLong(0), cursor.getLong(1), cursor.getLong(2)))
+            }
+        }
+    }
+
+    fun nextPlaceSuggestBatch(limit: Int): List<Pair<String, Long>> = readableDatabase.rawQuery(
+        """SELECT uri, date_taken FROM media
+            WHERE place_scanned=1 AND latitude IS NULL AND place_id IS NULL AND date_taken>0
+            AND NOT EXISTS (SELECT 1 FROM place_suggestions s WHERE s.media_uri=media.uri)
+            ORDER BY date_taken DESC, uri LIMIT ?""",
+        arrayOf(limit.toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(cursor.getString(0) to cursor.getLong(1))
+        }
+    }
+
+    fun addPlaceSuggestion(mediaUri: String, placeId: Long) {
+        writableDatabase.insertWithOnConflict(
+            "place_suggestions",
+            null,
+            ContentValues().apply {
+                put("media_uri", mediaUri)
+                put("place_id", placeId)
+                put("status", 0)
+            },
+            SQLiteDatabase.CONFLICT_IGNORE
+        )
+    }
+
+    fun recordEmptySuggestion(mediaUri: String) {
+        writableDatabase.insertWithOnConflict(
+            "place_suggestions",
+            null,
+            ContentValues().apply {
+                put("media_uri", mediaUri)
+                put("place_id", 0)
+                put("status", 2)
+            },
+            SQLiteDatabase.CONFLICT_IGNORE
+        )
+    }
+
+    fun acceptPlaceSuggestion(mediaUri: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val placeId = db.rawQuery(
+                "SELECT place_id FROM place_suggestions WHERE media_uri=? AND status=0",
+                arrayOf(mediaUri)
+            ).use { if (it.moveToFirst()) it.getLong(0) else null }
+            if (placeId != null) {
+                db.update("media", ContentValues().apply { put("place_id", placeId) }, "uri=?", arrayOf(mediaUri))
+                db.update("place_suggestions", ContentValues().apply { put("status", 1) }, "media_uri=?", arrayOf(mediaUri))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun dismissPlaceSuggestion(mediaUri: String) {
+        writableDatabase.update(
+            "place_suggestions",
+            ContentValues().apply { put("status", 2) },
+            "media_uri=? AND status=0",
+            arrayOf(mediaUri)
+        )
+    }
+
+    fun allPlaces(): List<PlaceSummary> = readableDatabase.rawQuery(
+        """SELECT p.id, p.name, p.latitude, p.longitude,
+            (SELECT COUNT(*) FROM media m WHERE m.place_id=p.id),
+            (SELECT m.uri FROM media m WHERE m.place_id=p.id ORDER BY m.date_taken DESC LIMIT 1)
+            FROM places p ORDER BY 5 DESC, p.id ASC""",
+        null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(
+                    PlaceSummary(
+                        id = cursor.getLong(0),
+                        name = cursor.getString(1),
+                        latitude = cursor.getDouble(2),
+                        longitude = cursor.getDouble(3),
+                        mediaCount = cursor.getInt(4),
+                        previewUri = if (cursor.isNull(5)) null else cursor.getString(5)
+                    )
+                )
+            }
+        }
+    }
+
+    fun placesPage(offset: Int = 0, limit: Int = 24): PlacesPage {
+        val all = allPlaces()
+        val safeOffset = offset.coerceAtLeast(0)
+        val safeLimit = limit.coerceAtLeast(1)
+        val slice = all.drop(safeOffset).take(safeLimit + 1)
+        return PlacesPage(slice.take(safeLimit), slice.size > safeLimit)
+    }
+
+    fun placeMediaPage(placeId: Long, offset: Int = 0, limit: Int = 48): MediaPage = readMediaPage(
+        """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
+            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
+            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
+            FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
+            WHERE m.place_id=? GROUP BY m.uri
+            ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
+        arrayOf(placeId.toString(), (limit + 1).toString(), offset.coerceAtLeast(0).toString()),
+        limit
+    )
+
+    fun placeSuggestionsPage(placeId: Long, offset: Int = 0, limit: Int = 24): PlaceSuggestionsPage {
+        val safeLimit = limit.coerceAtLeast(1)
+        val rows = readableDatabase.rawQuery(
+            """SELECT s.media_uri, m.name, s.place_id, p.name
+                FROM place_suggestions s
+                JOIN media m ON m.uri=s.media_uri
+                JOIN places p ON p.id=s.place_id
+                WHERE s.place_id=? AND s.status=0
+                ORDER BY m.date_taken DESC, s.media_uri LIMIT ? OFFSET ?""",
+            arrayOf(placeId.toString(), (safeLimit + 1).toString(), offset.coerceAtLeast(0).toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(
+                        PlaceSuggestion(
+                            mediaUri = cursor.getString(0),
+                            mediaName = cursor.getString(1) ?: "",
+                            placeId = cursor.getLong(2),
+                            placeName = cursor.getString(3)
+                        )
+                    )
+                }
+            }
+        }
+        return PlaceSuggestionsPage(rows.take(safeLimit), rows.size > safeLimit)
+    }
+
+    fun slideshowState(sourceKey: String): SlideshowState? = readableDatabase.rawQuery(
+        "SELECT current_position, media_uri, interval_seconds, random_order FROM slideshow_state WHERE source_key=?",
+        arrayOf(sourceKey)
+    ).use { cursor ->
+        if (cursor.moveToFirst()) {
+            SlideshowState(
+                sourceKey = sourceKey,
+                currentPosition = cursor.getInt(0),
+                mediaUri = cursor.getString(1),
+                intervalSeconds = cursor.getInt(2).coerceIn(5, 30),
+                randomOrder = cursor.getInt(3) != 0
+            )
+        } else {
+            null
+        }
+    }
+
+    fun saveSlideshowState(
+        sourceKey: String,
+        currentPosition: Int,
+        mediaUri: String,
+        intervalSeconds: Int,
+        randomOrder: Boolean
+    ) {
+        writableDatabase.insertWithOnConflict(
+            "slideshow_state",
+            null,
+            ContentValues().apply {
+                put("source_key", sourceKey)
+                put("current_position", currentPosition.coerceAtLeast(0))
+                put("media_uri", mediaUri)
+                put("interval_seconds", intervalSeconds.coerceIn(5, 30))
+                put("random_order", if (randomOrder) 1 else 0)
+                put("updated_ms", System.currentTimeMillis())
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun slideshowPage(
+        source: SlideshowSource,
+        offset: Int = 0,
+        limit: Int = 1,
+        randomOrder: Boolean = false
+    ): SlideshowPage {
+        val safeOffset = offset.coerceAtLeast(0)
+        val safeLimit = limit.coerceAtLeast(1)
+        val totalCount = if (randomOrder) ensureSlideshowRandomItems(source) else slideshowCount(source)
+        val mediaColumns = """m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
+            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error, '', m.faces_indexed"""
+        val sql: String
+        val args: Array<String>
+        if (randomOrder) {
+            sql = """SELECT $mediaColumns FROM slideshow_items s
+                JOIN media m ON m.uri=s.media_uri
+                WHERE s.source_key=? ORDER BY s.position LIMIT ? OFFSET ?"""
+            args = arrayOf(source.key, safeLimit.toString(), safeOffset.toString())
+        } else {
+            val (where, whereArgs) = slideshowFilter(source)
+            sql = """SELECT $mediaColumns FROM media m WHERE $where
+                ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?"""
+            args = whereArgs + arrayOf(safeLimit.toString(), safeOffset.toString())
+        }
+        val entries = readableDatabase.rawQuery(sql, args).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(cursor.toMediaEntry())
+            }
+        }
+        return SlideshowPage(entries, totalCount)
+    }
+
+    fun slideshowPosition(source: SlideshowSource, mediaUri: String, randomOrder: Boolean): Int? {
+        if (randomOrder) {
+            ensureSlideshowRandomItems(source)
+            return readableDatabase.rawQuery(
+                "SELECT position FROM slideshow_items WHERE source_key=? AND media_uri=?",
+                arrayOf(source.key, mediaUri)
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else null }
+        }
+
+        val (where, whereArgs) = slideshowFilter(source)
+        val dateTaken = readableDatabase.rawQuery(
+            "SELECT m.date_taken FROM media m WHERE m.uri=? AND ($where)",
+            arrayOf(mediaUri) + whereArgs
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else return null }
+        return readableDatabase.rawQuery(
+            """SELECT COUNT(*) FROM media m WHERE ($where) AND
+                (m.date_taken>? OR (m.date_taken=? AND m.uri<?))""",
+            whereArgs + arrayOf(dateTaken.toString(), dateTaken.toString(), mediaUri)
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else null }
+    }
+
+    private fun slideshowCount(source: SlideshowSource): Int {
+        val (where, args) = slideshowFilter(source)
+        return readableDatabase.rawQuery("SELECT COUNT(*) FROM media m WHERE $where", args)
+            .use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+    }
+
+    private fun ensureSlideshowRandomItems(source: SlideshowSource): Int {
+        val db = writableDatabase
+        val (where, whereArgs) = slideshowFilter(source)
+        db.beginTransaction()
+        try {
+            val totalCount = db.rawQuery("SELECT COUNT(*) FROM media m WHERE $where", whereArgs)
+                .use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+            val sourceKey = source.key
+            val existingCount = db.rawQuery(
+                "SELECT COUNT(*) FROM slideshow_items WHERE source_key=?",
+                arrayOf(sourceKey)
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+            val missing = db.rawQuery(
+                "SELECT m.uri FROM media m WHERE $where EXCEPT " +
+                    "SELECT media_uri FROM slideshow_items WHERE source_key=? LIMIT 1",
+                whereArgs + arrayOf(sourceKey)
+            ).use { it.moveToFirst() }
+            val extra = db.rawQuery(
+                "SELECT media_uri FROM slideshow_items WHERE source_key=? EXCEPT " +
+                    "SELECT m.uri FROM media m WHERE $where LIMIT 1",
+                arrayOf(sourceKey) + whereArgs
+            ).use { it.moveToFirst() }
+            if (existingCount != totalCount || missing || extra) {
+                db.delete("slideshow_items", "source_key=?", arrayOf(sourceKey))
+                val uris = db.rawQuery(
+                    "SELECT m.uri FROM media m WHERE $where",
+                    whereArgs
+                ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }.toMutableList() }
+                uris.shuffle()
+                uris.forEachIndexed { position, uri ->
+                    db.insertWithOnConflict(
+                        "slideshow_items",
+                        null,
+                        ContentValues().apply {
+                            put("source_key", sourceKey)
+                            put("position", position)
+                            put("media_uri", uri)
+                        },
+                        SQLiteDatabase.CONFLICT_IGNORE
+                    )
+                }
+            }
+            db.setTransactionSuccessful()
+            return totalCount
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun slideshowFilter(source: SlideshowSource): Pair<String, Array<String>> {
+        if (source.kind == "collection") {
+            return "EXISTS (SELECT 1 FROM collection_media cm WHERE cm.media_uri=m.uri AND cm.collection_id=?)" to
+                arrayOf((source.collectionId ?: -1L).toString())
+        }
+        if (source.kind != "search") return "1=1" to emptyArray()
+
+        val criteria = source.criteria
+        val where = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        val query = criteria.query.trim()
+        if (query.isNotEmpty()) {
+            val pattern = "%$query%"
+            where += """(m.name LIKE ? OR EXISTS (
+                SELECT 1 FROM tags query_tags WHERE query_tags.media_uri=m.uri AND query_tags.label LIKE ?
+            ) OR EXISTS (
+                SELECT 1 FROM person_faces query_faces JOIN people query_people ON query_people.id=query_faces.person_id
+                WHERE query_faces.media_uri=m.uri AND query_people.name LIKE ?
+            ))"""
+            args += listOf(pattern, pattern, pattern)
+        }
+        criteria.personId?.let {
+            where += "EXISTS (SELECT 1 FROM person_faces filter_faces WHERE filter_faces.media_uri=m.uri AND filter_faces.person_id=?)"
+            args += it.toString()
+        }
+        criteria.label?.let {
+            where += "EXISTS (SELECT 1 FROM tags filter_tags WHERE filter_tags.media_uri=m.uri AND filter_tags.label=?)"
+            args += it
+        }
+        criteria.dateFrom?.let {
+            where += "m.date_taken>=?"
+            args += it.toString()
+        }
+        criteria.dateUntil?.let {
+            where += "m.date_taken<?"
+            args += it.toString()
+        }
+        when (criteria.mediaType) {
+            "image" -> where += "m.mime_type LIKE 'image/%'"
+            "video" -> where += "m.mime_type LIKE 'video/%'"
+        }
+        return where.joinToString(" AND ").ifBlank { "1=1" } to args.toTypedArray()
     }
 
     private fun scalar(sql: String): Int = readableDatabase.rawQuery(sql, null).use {

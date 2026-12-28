@@ -140,6 +140,10 @@ class MainActivity : ComponentActivity() {
                     onSetVideoSceneProcessingPaused = viewModel::setVideoSceneProcessingPaused,
                     similarityProgress = state.similarityProgress,
                     loadSimilarMediaGroups = viewModel::similarMediaGroups,
+                    loadSlideshowPage = viewModel::slideshowPage,
+                    loadSlideshowState = viewModel::slideshowState,
+                    findSlideshowPosition = viewModel::slideshowPosition,
+                    saveSlideshowState = viewModel::saveSlideshowState,
                     backupState = state.backup,
                     restoreManifest = state.restoreManifest,
                     restoreProgress = state.restoreProgress,
@@ -156,7 +160,15 @@ class MainActivity : ComponentActivity() {
                         restoreDestLauncher.launch(null)
                     },
                     onRestore = viewModel::restoreFiles,
-                    onRefreshBackup = viewModel::refreshBackupState
+                    onRefreshBackup = viewModel::refreshBackupState,
+                    placeProgress = state.placeProgress,
+                    loadPlaces = viewModel::placesPage,
+                    loadPlaceMedia = viewModel::placeMedia,
+                    loadPlaceSuggestions = viewModel::placeSuggestions,
+                    onAcceptPlaceSuggestion = viewModel::acceptPlaceSuggestion,
+                    onDismissPlaceSuggestion = viewModel::dismissPlaceSuggestion,
+                    onOpenPlaces = viewModel::startPlaceScan,
+                    onRefreshPlaces = viewModel::refreshPlaceProgress
                 )
             }
         }
