@@ -83,6 +83,7 @@ import com.smartarchive.tv.data.ArchiveCollection
 import com.smartarchive.tv.data.ArchiveCounts
 import com.smartarchive.tv.data.BackupSelectionPage
 import com.smartarchive.tv.data.BackupState
+import com.smartarchive.tv.data.DuplicateCleanupState
 import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.MediaPage
 import com.smartarchive.tv.data.PersonCluster
@@ -183,6 +184,11 @@ fun ArchiveScreen(
     onSetVideoSceneProcessingPaused: (Boolean) -> Unit,
     similarityProgress: SimilarityProgress,
     loadSimilarMediaGroups: suspend (Int) -> SimilarMediaGroupsPage,
+    duplicateCleanup: DuplicateCleanupState,
+    onPickDuplicateBackupDestination: ((Uri) -> Unit) -> Unit,
+    onPrepareDuplicateCleanup: (List<MediaEntry>, Uri) -> Unit,
+    onConfirmDuplicateCleanup: () -> Unit,
+    onDismissDuplicateCleanup: () -> Unit,
     loadSlideshowPage: suspend (SlideshowSource, Int, Int, Boolean) -> SlideshowPage,
     loadSlideshowState: suspend (String) -> SlideshowState?,
     findSlideshowPosition: suspend (SlideshowSource, String, Boolean) -> Int?,
@@ -208,7 +214,10 @@ fun ArchiveScreen(
     onAcceptPlaceSuggestion: (String) -> Unit,
     onDismissPlaceSuggestion: (String) -> Unit,
     onOpenPlaces: () -> Unit,
-    onRefreshPlaces: () -> Unit
+    onRefreshPlaces: () -> Unit,
+    onSetScreensaverEnabled: (Boolean) -> Unit,
+    onSetScreensaverCollection: (Long?) -> Unit,
+    onToggleMediaSensitive: (String, Boolean) -> Unit
 ) {
     var showCollections by remember { mutableStateOf(false) }
     var showPeople by remember { mutableStateOf(false) }
@@ -217,6 +226,7 @@ fun ArchiveScreen(
     var showSimilarMedia by remember { mutableStateOf(false) }
     var showBackup by remember { mutableStateOf(false) }
     var showPlaces by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     var slideshowSource by remember { mutableStateOf<SlideshowSource?>(null) }
     var currentPerson by remember { mutableStateOf<PersonCluster?>(null) }
     var currentCollection by remember { mutableStateOf<ArchiveCollection?>(null) }
@@ -314,7 +324,7 @@ fun ArchiveScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces, onClick = {
+                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && !showSettings, onClick = {
                     showCollections = false
                     showPeople = false
                     showSearch = false
@@ -322,6 +332,7 @@ fun ArchiveScreen(
                     showSimilarMedia = false
                     showBackup = false
                     showPlaces = false
+                    showSettings = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -333,6 +344,7 @@ fun ArchiveScreen(
                     showSimilarMedia = false
                     showBackup = false
                     showPlaces = false
+                    showSettings = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -344,6 +356,7 @@ fun ArchiveScreen(
                     showSimilarMedia = false
                     showBackup = false
                     showPlaces = false
+                    showSettings = false
                     currentCollection = null
                     currentPerson = null
                 })
@@ -355,6 +368,7 @@ fun ArchiveScreen(
                     showSimilarMedia = false
                     showBackup = false
                     showPlaces = false
+                    showSettings = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -366,6 +380,7 @@ fun ArchiveScreen(
                     showSimilarMedia = false
                     showBackup = false
                     showPlaces = false
+                    showSettings = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -377,6 +392,7 @@ fun ArchiveScreen(
                     showCollections = false
                     showBackup = false
                     showPlaces = false
+                    showSettings = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -388,11 +404,25 @@ fun ArchiveScreen(
                     showPeople = false
                     showCollections = false
                     showPlaces = false
+                    showSettings = false
                     currentPerson = null
                     currentCollection = null
                 })
                 SectionButton("مکان‌ها", selected = showPlaces, onClick = {
                     showPlaces = true
+                    showBackup = false
+                    showSimilarMedia = false
+                    showVideoScenes = false
+                    showSearch = false
+                    showPeople = false
+                    showCollections = false
+                    showSettings = false
+                    currentPerson = null
+                    currentCollection = null
+                })
+                SectionButton("تنظیمات", selected = showSettings, onClick = {
+                    showSettings = true
+                    showPlaces = false
                     showBackup = false
                     showSimilarMedia = false
                     showVideoScenes = false
@@ -463,6 +493,11 @@ fun ArchiveScreen(
                 showSimilarMedia -> SimilarMediaView(
                     progress = similarityProgress,
                     loadGroups = loadSimilarMediaGroups,
+                    duplicateCleanup = duplicateCleanup,
+                    onPickBackupDestination = onPickDuplicateBackupDestination,
+                    onPrepareCleanup = onPrepareDuplicateCleanup,
+                    onConfirmCleanup = onConfirmDuplicateCleanup,
+                    onDismissCleanup = onDismissDuplicateCleanup,
                     onOpen = { entry, positionMs -> openMedia(entry, positionMs) }
                 )
                 showBackup -> BackupView(
@@ -491,6 +526,13 @@ fun ArchiveScreen(
                     onOpen = { entry -> openMedia(entry) },
                     onStarted = onOpenPlaces,
                     onRefresh = onRefreshPlaces
+                )
+                showSettings -> SettingsView(
+                    enabled = state.screensaverEnabled,
+                    collectionId = state.screensaverCollectionId,
+                    collections = state.collections,
+                    onSetEnabled = onSetScreensaverEnabled,
+                    onSetCollection = onSetScreensaverCollection
                 )
                 state.media.isEmpty() -> EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
                 showCollections && currentCollection == null -> CollectionsView(
@@ -541,11 +583,15 @@ fun ArchiveScreen(
             entry = entry,
             collections = state.collections,
             initialPositionMs = selectedMediaPositionMs,
+            sensitive = entry.uri in state.sensitiveUris,
             onDismiss = {
                 selectedMedia = null
                 selectedMediaPositionMs = 0L
             },
-            onAddToCollection = { collectionTarget = entry }
+            onAddToCollection = { collectionTarget = entry },
+            onToggleSensitive = { sensitive ->
+                onToggleMediaSensitive(entry.uri, sensitive)
+            }
         )
     }
 
@@ -836,8 +882,10 @@ private fun MediaDetailDialog(
     entry: MediaEntry,
     collections: List<ArchiveCollection>,
     initialPositionMs: Long,
+    sensitive: Boolean,
     onDismiss: () -> Unit,
-    onAddToCollection: () -> Unit
+    onAddToCollection: () -> Unit,
+    onToggleSensitive: (Boolean) -> Unit
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -885,6 +933,16 @@ private fun MediaDetailDialog(
                         Spacer(modifier = Modifier.weight(1f))
                         Button(onClick = onAddToCollection, enabled = collections.isNotEmpty()) {
                             Text(if (collections.isEmpty()) "اول مجموعه بساز" else "افزودن به مجموعه")
+                        }
+                        OutlinedButton(onClick = { onToggleSensitive(!sensitive) }) {
+                            Text(if (sensitive) "حذف علامت حساس" else "علامت‌گذاری حساس")
+                        }
+                        if (sensitive) {
+                            Text(
+                                "حساس: در نمایش‌آور بی‌استفاده نشان داده نمی‌شود",
+                                color = Gold,
+                                fontSize = 13.sp
+                            )
                         }
                     }
                 }
@@ -1942,22 +2000,38 @@ private fun formatTimelineTime(timeMs: Long): String {
 private fun SimilarMediaView(
     progress: SimilarityProgress,
     loadGroups: suspend (Int) -> SimilarMediaGroupsPage,
+    duplicateCleanup: DuplicateCleanupState,
+    onPickBackupDestination: ((Uri) -> Unit) -> Unit,
+    onPrepareCleanup: (List<MediaEntry>, Uri) -> Unit,
+    onConfirmCleanup: () -> Unit,
+    onDismissCleanup: () -> Unit,
     onOpen: (MediaEntry, Long) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var groups by remember { mutableStateOf<List<SimilarMediaGroup>>(emptyList()) }
     var hasMore by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
+    var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val selectedEntries = groups.flatMap { it.items }
+        .map { it.media }
+        .distinctBy { it.uri }
+        .filter { it.uri in selectedUris }
+    val selectedBytes = selectedEntries.sumOf { it.sizeBytes.coerceAtLeast(0L) }
 
-    LaunchedEffect(progress.totalMedia, progress.indexedMedia, progress.totalScenes, progress.indexedScenes) {
-        val existingGroups = groups
+    LaunchedEffect(progress.totalMedia, progress.indexedMedia, progress.totalScenes, progress.indexedScenes, duplicateCleanup.result) {
+        val existingGroups = if (duplicateCleanup.result == null) groups else emptyList()
         loading = true
         try {
             val page = loadGroups(0)
-            val firstPageIds = page.groups.mapTo(mutableSetOf()) { it.id }
-            groups = (page.groups + existingGroups.filterNot { it.id in firstPageIds })
-                .distinctBy { it.id }
-            hasMore = page.hasMore || existingGroups.size > page.groups.size
+            if (duplicateCleanup.result != null) {
+                groups = page.groups
+                selectedUris = emptySet()
+            } else {
+                val firstPageIds = page.groups.mapTo(mutableSetOf()) { it.id }
+                groups = (page.groups + existingGroups.filterNot { it.id in firstPageIds })
+                    .distinctBy { it.id }
+            }
+            hasMore = page.hasMore || (duplicateCleanup.result == null && existingGroups.size > page.groups.size)
         } finally {
             loading = false
         }
@@ -1985,6 +2059,30 @@ private fun SimilarMediaView(
             color = Muted,
             fontSize = 15.sp
         )
+        Text(
+            "انتخاب، فایل اصلی را علامت می‌زند؛ انتخاب یک فریم، کل ویدیوی اصلی را برای پشتیبان‌گیری و حذف مشخص می‌کند.",
+            color = Muted,
+            fontSize = 14.sp
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("${selectedEntries.size} فایل · ${formatBytes(selectedBytes)}", color = Mint, fontSize = 15.sp)
+            TextButton(
+                onClick = { selectedUris = emptySet() },
+                enabled = selectedUris.isNotEmpty() && duplicateCleanup.phase == "idle"
+            ) { Text("پاک‌کردن انتخاب") }
+            Button(
+                onClick = {
+                    onPickBackupDestination { destination ->
+                        onPrepareCleanup(selectedEntries, destination)
+                    }
+                },
+                enabled = selectedEntries.isNotEmpty() && duplicateCleanup.phase == "idle"
+            ) { Text("پشتیبان‌گیری روی USB و ادامه برای حذف") }
+        }
         when {
             groups.isEmpty() && loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("در حال بارگذاری گروه‌ها…", color = Muted, fontSize = 20.sp)
@@ -2001,7 +2099,15 @@ private fun SimilarMediaView(
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(groups, key = { "similar-group-${it.kind}-${it.id}" }) { group ->
-                    SimilarMediaGroupCard(group = group, onOpen = onOpen)
+                    SimilarMediaGroupCard(
+                        group = group,
+                        selectedUris = selectedUris,
+                        selectionEnabled = duplicateCleanup.phase == "idle",
+                        onOpen = onOpen,
+                        onToggleRedundant = { uri ->
+                            selectedUris = if (uri in selectedUris) selectedUris - uri else selectedUris + uri
+                        }
+                    )
                 }
                 if (hasMore) {
                     item(key = "more-similar-media-groups") {
@@ -2017,12 +2123,20 @@ private fun SimilarMediaView(
             }
         }
     }
+    DuplicateCleanupDialog(
+        state = duplicateCleanup,
+        onConfirm = onConfirmCleanup,
+        onDismiss = onDismissCleanup
+    )
 }
 
 @Composable
 private fun SimilarMediaGroupCard(
     group: SimilarMediaGroup,
-    onOpen: (MediaEntry, Long) -> Unit
+    selectedUris: Set<String>,
+    selectionEnabled: Boolean,
+    onOpen: (MediaEntry, Long) -> Unit,
+    onToggleRedundant: (String) -> Unit
 ) {
     val title = when (group.kind) {
         "exact_photo" -> "کپی دقیق عکس‌ها"
@@ -2031,17 +2145,32 @@ private fun SimilarMediaGroupCard(
     }
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Text("$title · ${group.items.size} مورد", color = Gold, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        val groupMediaUris = group.items.mapTo(mutableSetOf()) { it.media.uri }
+        val unselectedCount = groupMediaUris.count { it !in selectedUris }
         androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(group.items, key = { it.sceneId?.let { id -> "scene-$id" } ?: "media-${it.media.uri}" }) { item ->
-                SimilarMediaItemCard(item = item, onClick = { onOpen(item.media, item.timestampMs) })
+                val selected = item.media.uri in selectedUris
+                SimilarMediaItemCard(
+                    item = item,
+                    selected = selected,
+                    selectionEnabled = selectionEnabled && (selected || unselectedCount > 1),
+                    onClick = { onOpen(item.media, item.timestampMs) },
+                    onToggleRedundant = { onToggleRedundant(item.media.uri) }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun SimilarMediaItemCard(item: SimilarMediaItem, onClick: () -> Unit) {
-    FocusCard(onClick = onClick, modifier = Modifier.width(280.dp).height(330.dp)) {
+private fun SimilarMediaItemCard(
+    item: SimilarMediaItem,
+    selected: Boolean,
+    selectionEnabled: Boolean,
+    onClick: () -> Unit,
+    onToggleRedundant: () -> Unit
+) {
+    FocusCard(onClick = onClick, modifier = Modifier.width(280.dp).height(380.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             if (item.sceneId != null && item.thumbnailPath != null) {
                 SceneThumbnail(
@@ -2080,6 +2209,24 @@ private fun SimilarMediaItemCard(item: SimilarMediaItem, onClick: () -> Unit) {
                 "مکان: در فراداده ثبت نشده"
             }
             Text(location, modifier = Modifier.padding(horizontal = 10.dp), color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            OutlinedButton(
+                onClick = onToggleRedundant,
+                enabled = selectionEnabled,
+                modifier = Modifier.fillMaxWidth().height(46.dp).padding(horizontal = 8.dp),
+                border = if (selected) BorderStroke(2.dp, Mint) else null
+            ) {
+                Text(
+                    when {
+                        selected && item.media.isVideo -> "کل ویدیو انتخاب شد"
+                        selected -> "برای حذف انتخاب‌شده"
+                        item.media.isVideo -> "انتخاب ویدیوی کامل"
+                        else -> "علامت‌گذاری به‌عنوان زائد"
+                    },
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

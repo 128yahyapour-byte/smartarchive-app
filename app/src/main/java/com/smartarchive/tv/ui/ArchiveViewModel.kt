@@ -12,6 +12,7 @@ import com.smartarchive.tv.data.ArchiveCounts
 import com.smartarchive.tv.data.ArchiveDatabase
 import com.smartarchive.tv.data.BackupSelectionPage
 import com.smartarchive.tv.data.BackupState
+import com.smartarchive.tv.data.DuplicateCleanupState
 import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.MediaPage
 import com.smartarchive.tv.data.PersonCluster
@@ -36,6 +37,7 @@ import com.smartarchive.tv.data.VideoSceneVideosPage
 import com.smartarchive.tv.processing.ArchiveScheduler
 import com.smartarchive.tv.processing.BackupRestore
 import com.smartarchive.tv.processing.BackupScheduler
+import com.smartarchive.tv.processing.DuplicateCleanup
 import com.smartarchive.tv.processing.PlacesScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,6 +46,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.CancellationException
 
 data class ArchiveUiState(
     val media: List<MediaEntry> = emptyList(),
@@ -64,6 +67,10 @@ data class ArchiveUiState(
     val restoreProgress: RestoreProgress? = null,
     val restoreMessage: String = "",
     val placeProgress: PlaceProgress = PlaceProgress(),
+    val screensaverEnabled: Boolean = false,
+    val screensaverCollectionId: Long? = null,
+    val sensitiveUris: Set<String> = emptySet(),
+    val duplicateCleanup: DuplicateCleanupState = DuplicateCleanupState(),
     val counts: ArchiveCounts = ArchiveCounts(0, 0, 0),
     val message: String = ""
 )
@@ -86,6 +93,8 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             val similarityProgress = database.similarityProgress()
             val backup = database.backupState()
             val placeProgress = database.placeProgress()
+            val screensaverEnabled = database.screensaverEnabled()
+            val screensaverCollectionId = database.screensaverCollectionId()
             val counts = database.counts()
             _state.value = _state.value.copy(
                 media = page.entries,
@@ -98,6 +107,9 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 similarityProgress = similarityProgress,
                 backup = backup,
                 placeProgress = placeProgress,
+                sensitiveUris = database.sensitiveUris().toSet(),
+                screensaverEnabled = screensaverEnabled,
+                screensaverCollectionId = screensaverCollectionId,
                 counts = counts
             )
         }
@@ -264,6 +276,110 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         database.similarMediaGroupsPage(offset)
     }
 
+    fun prepareDuplicateCleanup(entries: List<MediaEntry>, destinationTreeUri: Uri) {
+        if (_state.value.duplicateCleanup.isBusy) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val total = entries.distinctBy { it.uri }.size
+            _state.value = _state.value.copy(
+                duplicateCleanup = DuplicateCleanupState(phase = "backing_up", total = total)
+            )
+            try {
+                val plan = DuplicateCleanup.prepareBackup(
+                    getApplication(),
+                    database,
+                    entries,
+                    destinationTreeUri
+                ) { done, itemTotal, currentFile ->
+                    val current = _state.value
+                    _state.value = current.copy(
+                        duplicateCleanup = current.duplicateCleanup.copy(
+                            done = done,
+                            total = itemTotal,
+                            currentFile = currentFile
+                        )
+                    )
+                }
+                _state.value = _state.value.copy(
+                    duplicateCleanup = DuplicateCleanupState(
+                        phase = "confirm",
+                        done = plan.files.size,
+                        total = plan.files.size,
+                        plan = plan
+                    )
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    duplicateCleanup = DuplicateCleanupState(
+                        phase = "failed",
+                        total = total,
+                        message = error.message ?: "نسخهٔ پشتیبان آماده نشد؛ هیچ فایلی حذف نشده است"
+                    )
+                )
+            }
+        }
+    }
+
+    fun confirmDuplicateCleanup() {
+        val plan = _state.value.duplicateCleanup.plan ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (_state.value.duplicateCleanup.phase != "confirm") return@launch
+            _state.value = _state.value.copy(
+                duplicateCleanup = DuplicateCleanupState(
+                    phase = "deleting",
+                    total = plan.files.size,
+                    plan = plan
+                )
+            )
+            try {
+                val result = DuplicateCleanup.deleteAfterConfirmation(
+                    getApplication(),
+                    database,
+                    plan
+                ) { done, total, currentFile ->
+                    val current = _state.value
+                    _state.value = current.copy(
+                        duplicateCleanup = current.duplicateCleanup.copy(
+                            done = done,
+                            total = total,
+                            currentFile = currentFile
+                        )
+                    )
+                }
+                val counts = database.counts()
+                val similarityProgress = database.similarityProgress()
+                _state.value = _state.value.copy(
+                    counts = counts,
+                    similarityProgress = similarityProgress,
+                    duplicateCleanup = DuplicateCleanupState(
+                        phase = "complete",
+                        done = plan.files.size,
+                        total = plan.files.size,
+                        result = result,
+                        plan = plan
+                    )
+                )
+                refresh(resetMedia = true)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    duplicateCleanup = DuplicateCleanupState(
+                        phase = "failed",
+                        total = plan.files.size,
+                        plan = plan,
+                        message = error.message ?: "حذف امن کامل نشد؛ نسخهٔ پشتیبان روی USB باقی مانده است"
+                    )
+                )
+            }
+        }
+    }
+
+    fun dismissDuplicateCleanup() {
+        _state.value = _state.value.copy(duplicateCleanup = DuplicateCleanupState())
+    }
+
     suspend fun slideshowPage(
         source: SlideshowSource,
         offset: Int,
@@ -343,6 +459,37 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             database.dismissPlaceSuggestion(mediaUri)
             refreshPlaceProgress()
+        }
+    }
+
+    fun refreshScreensaverSettings() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.value = _state.value.copy(
+                screensaverEnabled = database.screensaverEnabled(),
+                screensaverCollectionId = database.screensaverCollectionId()
+            )
+        }
+    }
+
+    fun setScreensaverEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.setScreensaverEnabled(enabled)
+            refreshScreensaverSettings()
+        }
+    }
+
+    fun setScreensaverCollection(collectionId: Long?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.setScreensaverCollection(collectionId)
+            refreshScreensaverSettings()
+        }
+    }
+
+    fun toggleMediaSensitive(mediaUri: String, sensitive: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.markMediaSensitive(mediaUri, sensitive)
+            val sensitiveUris = database.sensitiveUris().toSet()
+            _state.value = _state.value.copy(sensitiveUris = sensitiveUris)
         }
     }
 

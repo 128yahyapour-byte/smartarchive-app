@@ -10,7 +10,7 @@ import java.util.Date
 import java.util.GregorianCalendar
 import java.util.Locale
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 8) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 9) {
     private data class ExistingFace(
         val id: Long,
         val left: Float,
@@ -57,7 +57,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 place_scanned INTEGER NOT NULL DEFAULT 0,
                 latitude REAL,
                 longitude REAL,
-                place_id INTEGER
+                place_id INTEGER,
+                sensitive INTEGER NOT NULL DEFAULT 0
             )""".trimIndent()
         )
         db.execSQL("CREATE INDEX media_date_idx ON media(date_taken DESC)")
@@ -131,6 +132,18 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         if (oldVersion < 6) createBackupTables(db)
         if (oldVersion < 7) createPlaceTables(db)
         if (oldVersion < 8) createSlideshowTables(db)
+        if (oldVersion < 9) createScreensaverTables(db)
+    }
+
+    private fun createScreensaverTables(db: SQLiteDatabase) {
+        val columns = mutableListOf<String>()
+        db.rawQuery("PRAGMA table_info(media)", null).use { rows ->
+            val nameColumn = rows.getColumnIndex("name")
+            while (rows.moveToNext()) columns.add(rows.getString(nameColumn))
+        }
+        if (!columns.contains("sensitive")) {
+            db.execSQL("ALTER TABLE media ADD COLUMN sensitive INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     private fun createSearchIndexes(db: SQLiteDatabase) {
@@ -1863,6 +1876,28 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         arrayOf(uri)
     ).use { cursor -> if (cursor.moveToFirst()) cursor.toMediaEntry() else null }
 
+    fun removeMediaEntry(uri: String): Boolean {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val removed = db.delete("media", "uri=?", arrayOf(uri)) > 0
+            if (removed) {
+                db.delete("backup_selection", "media_uri=?", arrayOf(uri))
+                db.execSQL(
+                    """DELETE FROM similarity_groups WHERE id IN (
+                        SELECT g.id FROM similarity_groups g
+                        LEFT JOIN similarity_group_items gi ON gi.group_id=g.id
+                        GROUP BY g.id HAVING COUNT(DISTINCT gi.asset_id)<2
+                    )""".trimIndent()
+                )
+            }
+            db.setTransactionSuccessful()
+            return removed
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun tagsForMedia(uri: String): List<Pair<String, Float>> = readableDatabase.rawQuery(
         "SELECT label, confidence FROM tags WHERE media_uri=? ORDER BY confidence DESC, label",
         arrayOf(uri)
@@ -2488,6 +2523,79 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             "video" -> where += "m.mime_type LIKE 'video/%'"
         }
         return where.joinToString(" AND ").ifBlank { "1=1" } to args.toTypedArray()
+    }
+
+    fun markMediaSensitive(uri: String, sensitive: Boolean) {
+        writableDatabase.update(
+            "media",
+            ContentValues().apply { put("sensitive", if (sensitive) 1 else 0) },
+            "uri=?",
+            arrayOf(uri)
+        )
+    }
+
+    fun sensitiveUris(): List<String> = readableDatabase.rawQuery(
+        "SELECT uri FROM media WHERE sensitive=1 ORDER BY uri",
+        null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(cursor.getString(0))
+        }
+    }
+
+    fun mediaSensitive(uri: String): Boolean = readableDatabase.rawQuery(
+        "SELECT sensitive FROM media WHERE uri=?",
+        arrayOf(uri)
+    ).use { cursor -> cursor.moveToFirst() && cursor.getInt(0) != 0 }
+
+    private fun archiveSettingInt(key: String, default: Int): Int = readableDatabase.rawQuery(
+        "SELECT int_value FROM archive_settings WHERE setting_key=?",
+        arrayOf(key)
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else default }
+
+    private fun setArchiveSettingInt(key: String, value: Int) {
+        writableDatabase.insertWithOnConflict(
+            "archive_settings",
+            null,
+            ContentValues().apply {
+                put("setting_key", key)
+                put("int_value", value)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun screensaverEnabled(): Boolean = archiveSettingInt("screensaver_enabled", 0) != 0
+
+    fun setScreensaverEnabled(enabled: Boolean) {
+        setArchiveSettingInt("screensaver_enabled", if (enabled) 1 else 0)
+    }
+
+    fun screensaverCollectionId(): Long? {
+        val value = archiveSettingInt("screensaver_collection_id", -1).toLong()
+        return value.takeIf { it >= 0 }
+    }
+
+    fun setScreensaverCollection(collectionId: Long?) {
+        setArchiveSettingInt("screensaver_collection_id", collectionId?.toInt() ?: -1)
+    }
+
+    fun screensaverPlaylist(): List<String> {
+        val collectionId = screensaverCollectionId()
+        val where = if (collectionId == null) {
+            "1=1"
+        } else {
+            "EXISTS (SELECT 1 FROM collection_media cm WHERE cm.media_uri=m.uri AND cm.collection_id=?)"
+        }
+        val args = if (collectionId == null) emptyArray() else arrayOf(collectionId.toString())
+        return readableDatabase.rawQuery(
+            """SELECT m.uri FROM media m WHERE m.mime_type LIKE 'image/%' AND m.sensitive=0 AND $where""",
+            args
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(cursor.getString(0))
+            }.shuffled()
+        }
     }
 
     private fun scalar(sql: String): Int = readableDatabase.rawQuery(sql, null).use {

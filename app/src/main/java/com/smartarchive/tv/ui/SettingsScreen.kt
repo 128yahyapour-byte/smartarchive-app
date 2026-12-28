@@ -1,0 +1,168 @@
+package com.smartarchive.tv.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.smartarchive.tv.data.ArchiveCollection
+
+private val Ink = Color(0xFF0D1920)
+private val Panel = Color(0xFF14262F)
+private val Raised = Color(0xFF1B333D)
+private val Mint = Color(0xFF68D8C5)
+private val Gold = Color(0xFFF1B66A)
+private val Paper = Color(0xFFE7F0ED)
+private val Muted = Color(0xFFA5B8B8)
+
+@Composable
+fun SettingsView(
+    enabled: Boolean,
+    collectionId: Long?,
+    collections: List<ArchiveCollection>,
+    onSetEnabled: (Boolean) -> Unit,
+    onSetCollection: (Long?) -> Unit
+) {
+    var showCollectionPicker by remember { mutableStateOf(false) }
+    val selectedCollection = collections.firstOrNull { it.id == collectionId }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("تنظیمات", color = Paper, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+
+        Surface(color = Panel, shape = RoundedCornerShape(12.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("نمایش‌آور بی‌استفاده", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "وقتی دستگاه بی‌استفاده است، آرشیو یا مجموعهٔ انتخابی را کم‌نور و بی‌صدا نشان می‌دهد.",
+                            color = Muted,
+                            fontSize = 14.sp
+                        )
+                    }
+                    Button(
+                        onClick = { onSetEnabled(!enabled) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (enabled) Mint else Raised,
+                            contentColor = Ink
+                        )
+                    ) {
+                        Text(if (enabled) "روشن" else "خاموش")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(onClick = { showCollectionPicker = true }, enabled = enabled) {
+                        Text(
+                            when {
+                                collectionId == null -> "منبع: کل آرشیو"
+                                else -> "منبع: ${selectedCollection?.name ?: "مجموعهٔ انتخابی"}"
+                            }
+                        )
+                    }
+                    if (collectionId != null) {
+                        TextButton(onClick = { onSetCollection(null) }, enabled = enabled) {
+                            Text("همهٔ آرشیو")
+                        }
+                    }
+                }
+
+                Text(
+                    "برای فعال‌شدن، این نمایش‌آور را در تنظیمات نمایشگر تلویزیون (محافظ صفحه) انتخاب کن. فایل‌های علامت‌خورده به‌عنوان حساس نشان داده نمی‌شوند.",
+                    color = Muted,
+                    fontSize = 13.sp
+                )
+            }
+        }
+    }
+
+    if (showCollectionPicker) {        AlertDialog(
+            onDismissRequest = { showCollectionPicker = false },
+            title = { Text("منبع نمایش‌آور") },
+            text = {
+                if (collections.isEmpty()) {
+                    Text("هنوز مجموعه‌ای ساخته نشده است.")
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        item {
+                            OutlinedButton(
+                                onClick = {
+                                    onSetCollection(null)
+                                    showCollectionPicker = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                border = if (collectionId == null) BorderStroke(2.dp, Mint) else null
+                            ) { Text("کل آرشیو") }
+                        }
+                        items(collections, key = { it.id }) { collection ->
+                            OutlinedButton(
+                                onClick = {
+                                    onSetCollection(collection.id)
+                                    showCollectionPicker = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                border = if (collection.id == collectionId) BorderStroke(2.dp, Mint) else null
+                            ) {
+                                Text(
+                                    collection.name,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showCollectionPicker = false }) { Text("بستن") } },
+            containerColor = Panel,
+            titleContentColor = Paper,
+            textContentColor = Paper
+        )
+    }
+}

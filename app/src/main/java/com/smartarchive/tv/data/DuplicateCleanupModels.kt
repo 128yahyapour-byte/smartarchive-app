@@ -1,0 +1,37 @@
+package com.smartarchive.tv.data
+
+data class DuplicateCleanupFile(
+    val mediaUri: String,
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val backupUri: String,
+    val backupPath: String,
+    val sha256: String
+)
+
+data class DuplicateCleanupPlan(
+    val backupFolderName: String,
+    val backupFolderUri: String,
+    val files: List<DuplicateCleanupFile>
+)
+
+data class DuplicateCleanupResult(
+    val deletedCount: Int,
+    val failedCount: Int,
+    val freedBytes: Long,
+    val errors: List<String>
+)
+
+data class DuplicateCleanupState(
+    val phase: String = "idle",
+    val done: Int = 0,
+    val total: Int = 0,
+    val currentFile: String = "",
+    val message: String = "",
+    val plan: DuplicateCleanupPlan? = null,
+    val result: DuplicateCleanupResult? = null
+) {
+    val isBusy: Boolean
+        get() = phase == "backing_up" || phase == "deleting"
+}

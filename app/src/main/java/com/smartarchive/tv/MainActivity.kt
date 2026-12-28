@@ -50,12 +50,17 @@ class MainActivity : ComponentActivity() {
                         try {
                             context.contentResolver.takePersistableUriPermission(
                                 treeUri,
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                             )
-                            viewModel.addFolder(treeUri)
                         } catch (_: SecurityException) {
-                            // The selected provider may not offer a persistable grant.
+                            runCatching {
+                                context.contentResolver.takePersistableUriPermission(
+                                    treeUri,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                )
+                            }
                         }
+                        viewModel.addFolder(treeUri)
                     }
                 }
 
@@ -96,6 +101,22 @@ class MainActivity : ComponentActivity() {
                     val pending = restoreDestPending.value
                     restoreDestPending.value = null
                     if (treeUri != null) pending?.invoke(treeUri)
+                }
+                val duplicateCleanupDestPending = remember { mutableStateOf<((Uri) -> Unit)?>(null) }
+                val duplicateCleanupDestLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocumentTree()
+                ) { treeUri: Uri? ->
+                    val pending = duplicateCleanupDestPending.value
+                    duplicateCleanupDestPending.value = null
+                    if (treeUri != null) {
+                        runCatching {
+                            context.contentResolver.takePersistableUriPermission(
+                                treeUri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            )
+                        }
+                        pending?.invoke(treeUri)
+                    }
                 }
 
                 LaunchedEffect(Unit) {
@@ -140,6 +161,14 @@ class MainActivity : ComponentActivity() {
                     onSetVideoSceneProcessingPaused = viewModel::setVideoSceneProcessingPaused,
                     similarityProgress = state.similarityProgress,
                     loadSimilarMediaGroups = viewModel::similarMediaGroups,
+                    duplicateCleanup = state.duplicateCleanup,
+                    onPickDuplicateBackupDestination = { onPicked ->
+                        duplicateCleanupDestPending.value = onPicked
+                        duplicateCleanupDestLauncher.launch(null)
+                    },
+                    onPrepareDuplicateCleanup = viewModel::prepareDuplicateCleanup,
+                    onConfirmDuplicateCleanup = viewModel::confirmDuplicateCleanup,
+                    onDismissDuplicateCleanup = viewModel::dismissDuplicateCleanup,
                     loadSlideshowPage = viewModel::slideshowPage,
                     loadSlideshowState = viewModel::slideshowState,
                     findSlideshowPosition = viewModel::slideshowPosition,
@@ -168,7 +197,10 @@ class MainActivity : ComponentActivity() {
                     onAcceptPlaceSuggestion = viewModel::acceptPlaceSuggestion,
                     onDismissPlaceSuggestion = viewModel::dismissPlaceSuggestion,
                     onOpenPlaces = viewModel::startPlaceScan,
-                    onRefreshPlaces = viewModel::refreshPlaceProgress
+                    onRefreshPlaces = viewModel::refreshPlaceProgress,
+                    onSetScreensaverEnabled = viewModel::setScreensaverEnabled,
+                    onSetScreensaverCollection = viewModel::setScreensaverCollection,
+                    onToggleMediaSensitive = viewModel::toggleMediaSensitive
                 )
             }
         }
