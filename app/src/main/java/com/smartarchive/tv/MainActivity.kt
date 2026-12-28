@@ -92,7 +92,7 @@ class MainActivity : ComponentActivity() {
                         } catch (_: SecurityException) {
                             // Read permission for this session is enough for restore.
                         }
-                        viewModel.loadRestoreManifest(treeUri)
+                        viewModel.loadRestoreSessions(treeUri)
                     }
                 }
                 val restoreDestLauncher = rememberLauncherForActivityResult(
@@ -177,6 +177,7 @@ class MainActivity : ComponentActivity() {
                     saveSlideshowState = viewModel::saveSlideshowState,
                     backupState = state.backup,
                     restoreManifest = state.restoreManifest,
+                    restoreSessions = state.restoreSessions,
                     restoreProgress = state.restoreProgress,
                     restoreMessage = state.restoreMessage,
                     backupVerification = state.backupVerification,
@@ -187,6 +188,8 @@ class MainActivity : ComponentActivity() {
                     onToggleBackupSelection = viewModel::toggleBackupSelection,
                     loadBackupSelectionPage = viewModel::backupSelectionPage,
                     onPickRestoreSource = { restoreSourceLauncher.launch(null) },
+                    onPickRestoreSession = viewModel::selectRestoreSession,
+                    onDismissRestoreSessions = viewModel::dismissRestoreSessions,
                     onPickRestoreDestination = { onPicked ->
                         restoreDestPending.value = onPicked
                         restoreDestLauncher.launch(null)

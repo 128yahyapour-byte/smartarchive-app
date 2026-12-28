@@ -78,6 +78,14 @@ data class RestoreManifest(
     val items: List<RestoreItem>
 )
 
+data class RestoreSessionSummary(
+    val folderName: String,
+    val dirUri: String,
+    val createdMs: Long,
+    val fileCount: Int,
+    val totalBytes: Long
+)
+
 data class RestoreProgress(
     val total: Int,
     val done: Int,

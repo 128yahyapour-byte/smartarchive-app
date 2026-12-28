@@ -32,6 +32,7 @@ import com.smartarchive.tv.data.PlacesPage
 import com.smartarchive.tv.data.RestoreItem
 import com.smartarchive.tv.data.RestoreManifest
 import com.smartarchive.tv.data.RestoreProgress
+import com.smartarchive.tv.data.RestoreSessionSummary
 import com.smartarchive.tv.data.SearchCriteria
 import com.smartarchive.tv.data.SearchMediaResult
 import com.smartarchive.tv.data.SearchOptions
@@ -75,6 +76,7 @@ data class ArchiveUiState(
     val similarityProgress: SimilarityProgress = SimilarityProgress(),
     val backup: BackupState = BackupState(),
     val restoreManifest: RestoreManifest? = null,
+    val restoreSessions: List<RestoreSessionSummary>? = null,
     val restoreProgress: RestoreProgress? = null,
     val restoreMessage: String = "",
     val backupVerification: BackupVerificationProgress? = null,
@@ -689,24 +691,70 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         database.backupSelectionPage(offset, limit = 60)
     }
 
-    fun loadRestoreManifest(treeUri: Uri) {
+    fun loadRestoreSessions(treeUri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val manifest = BackupRestore.readManifest(getApplication(), treeUri)
-                _state.value = _state.value.copy(
-                    restoreManifest = manifest,
-                    restoreProgress = null,
-                    restoreMessage = if (manifest.items.isEmpty()) "در این پشتیبان فایلی برای بازیابی نیست" else "",
-                    backupVerification = null
-                )
+                val sessions = BackupRestore.listSessions(getApplication(), treeUri)
+                when {
+                    sessions.isEmpty() -> _state.value = _state.value.copy(
+                        restoreManifest = null,
+                        restoreSessions = emptyList(),
+                        restoreProgress = null,
+                        restoreMessage = "در این درایو جلسه‌ای با manifest معتبر پیدا نشد",
+                        backupVerification = null
+                    )
+                    sessions.size == 1 -> selectRestoreSessionInternal(sessions.first())
+                    else -> _state.value = _state.value.copy(
+                        restoreManifest = null,
+                        restoreSessions = sessions,
+                        restoreProgress = null,
+                        restoreMessage = "",
+                        backupVerification = null
+                    )
+                }
             } catch (error: Exception) {
                 _state.value = _state.value.copy(
                     restoreManifest = null,
+                    restoreSessions = null,
                     restoreProgress = null,
                     restoreMessage = error.message ?: "خواندن نسخهٔ پشتیبان انجام نشد",
                     backupVerification = null
                 )
             }
+        }
+    }
+
+    fun selectRestoreSession(summary: RestoreSessionSummary) {
+        viewModelScope.launch(Dispatchers.IO) {
+            selectRestoreSessionInternal(summary)
+        }
+    }
+
+    fun dismissRestoreSessions() {
+        _state.value = _state.value.copy(restoreSessions = null)
+    }
+
+    private suspend fun selectRestoreSessionInternal(summary: RestoreSessionSummary) {
+        try {
+            val manifest = BackupRestore.readManifest(
+                getApplication(),
+                Uri.parse(summary.dirUri)
+            )
+            _state.value = _state.value.copy(
+                restoreManifest = manifest,
+                restoreSessions = null,
+                restoreProgress = null,
+                restoreMessage = if (manifest.items.isEmpty()) "در این جلسه فایلی برای بازیابی نیست" else "",
+                backupVerification = null
+            )
+        } catch (error: Exception) {
+            _state.value = _state.value.copy(
+                restoreManifest = null,
+                restoreSessions = null,
+                restoreProgress = null,
+                restoreMessage = error.message ?: "خواندن جلسهٔ پشتیبان انجام نشد",
+                backupVerification = null
+            )
         }
     }
 

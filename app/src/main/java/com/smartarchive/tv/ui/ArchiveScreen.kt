@@ -105,6 +105,7 @@ import com.smartarchive.tv.data.PlacesPage
 import com.smartarchive.tv.data.RestoreItem
 import com.smartarchive.tv.data.RestoreManifest
 import com.smartarchive.tv.data.RestoreProgress
+import com.smartarchive.tv.data.RestoreSessionSummary
 import com.smartarchive.tv.data.SearchCriteria
 import com.smartarchive.tv.data.SearchMediaResult
 import com.smartarchive.tv.data.SearchOptions
@@ -207,6 +208,7 @@ fun ArchiveScreen(
     saveSlideshowState: (String, Int, String, Int, Boolean) -> Unit,
     backupState: BackupState,
     restoreManifest: RestoreManifest?,
+    restoreSessions: List<RestoreSessionSummary>?,
     restoreProgress: RestoreProgress?,
     restoreMessage: String,
     backupVerification: BackupVerificationProgress?,
@@ -217,6 +219,8 @@ fun ArchiveScreen(
     onToggleBackupSelection: (String) -> Unit,
     loadBackupSelectionPage: suspend (Int) -> BackupSelectionPage,
     onPickRestoreSource: () -> Unit,
+    onPickRestoreSession: (RestoreSessionSummary) -> Unit,
+    onDismissRestoreSessions: () -> Unit,
     onPickRestoreDestination: ((Uri) -> Unit) -> Unit,
     onRestore: (String, Uri, List<RestoreItem>) -> Unit,
     onVerifyBackup: (String) -> Unit,
@@ -579,6 +583,7 @@ fun ArchiveScreen(
                 showBackup -> BackupView(
                     backup = backupState,
                     restoreManifest = restoreManifest,
+                    restoreSessions = restoreSessions,
                     restoreProgress = restoreProgress,
                     restoreMessage = restoreMessage,
                     backupVerification = backupVerification,
@@ -589,6 +594,8 @@ fun ArchiveScreen(
                     onToggleSelection = onToggleBackupSelection,
                     loadSelectionPage = loadBackupSelectionPage,
                     onPickRestoreSource = onPickRestoreSource,
+                    onPickRestoreSession = onPickRestoreSession,
+                    onDismissRestoreSessions = onDismissRestoreSessions,
                     onPickRestoreDestination = onPickRestoreDestination,
                     onRestore = onRestore,
                     onVerifyBackup = onVerifyBackup,

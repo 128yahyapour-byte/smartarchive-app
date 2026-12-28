@@ -14,7 +14,7 @@ data class TreeChild(
 )
 
 class TreeFolder(
-    private val resolver: ContentResolver,
+    val resolver: ContentResolver,
     val treeUri: Uri,
     val documentUri: Uri
 ) {

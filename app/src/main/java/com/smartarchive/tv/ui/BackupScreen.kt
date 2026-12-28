@@ -67,6 +67,7 @@ import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.RestoreItem
 import com.smartarchive.tv.data.RestoreManifest
 import com.smartarchive.tv.data.RestoreProgress
+import com.smartarchive.tv.data.RestoreSessionSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -87,6 +88,7 @@ private val Muted = Color(0xFFA5B8B8)
 fun BackupView(
     backup: BackupState,
     restoreManifest: RestoreManifest?,
+    restoreSessions: List<RestoreSessionSummary>?,
     restoreProgress: RestoreProgress?,
     restoreMessage: String,
     backupVerification: BackupVerificationProgress?,
@@ -97,6 +99,8 @@ fun BackupView(
     onToggleSelection: (String) -> Unit,
     loadSelectionPage: suspend (Int) -> BackupSelectionPage,
     onPickRestoreSource: () -> Unit,
+    onPickRestoreSession: (RestoreSessionSummary) -> Unit,
+    onDismissRestoreSessions: () -> Unit,
     onPickRestoreDestination: ((Uri) -> Unit) -> Unit,
     onRestore: (String, Uri, List<RestoreItem>) -> Unit,
     onVerifyBackup: (String) -> Unit,
@@ -248,6 +252,7 @@ fun BackupView(
 
         RestoreSection(
             restoreManifest = restoreManifest,
+            restoreSessions = restoreSessions,
             restoreProgress = restoreProgress,
             restoreMessage = restoreMessage,
             verification = backupVerification,
@@ -255,6 +260,14 @@ fun BackupView(
             onVerify = { restoreManifest?.let { onVerifyBackup(it.dirUri) } },
             showItems = showRestoreItems,
             setShowItems = { showRestoreItems = it }
+        )
+    }
+
+    if (restoreSessions != null) {
+        RestoreSessionPickerDialog(
+            sessions = restoreSessions,
+            onDismiss = onDismissRestoreSessions,
+            onSelect = onPickRestoreSession
         )
     }
 
@@ -416,8 +429,58 @@ private fun BackupThumbnail(entry: MediaEntry, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun RestoreSessionPickerDialog(
+    sessions: List<RestoreSessionSummary>,
+    onDismiss: () -> Unit,
+    onSelect: (RestoreSessionSummary) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("انتخاب جلسهٔ بازیابی") },
+        text = {
+            if (sessions.isEmpty()) {
+                Text("در این درایو جلسه‌ای با manifest معتبر پیدا نشد.")
+            } else {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 440.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(sessions.size, key = { sessions[it].dirUri }) { index ->
+                        val session = sessions[index]
+                        OutlinedButton(
+                            onClick = { onSelect(session) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.Start
+                            ) {
+                                Text(session.folderName, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${session.fileCount} فایل · ${formatSize(session.totalBytes)}" +
+                                        if (session.createdMs > 0) " · ${formatSessionTime(session.createdMs)}" else "",
+                                    color = Muted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("بستن") } },
+        containerColor = Panel,
+        titleContentColor = Paper,
+        textContentColor = Paper
+    )
+}
+
+@Composable
 private fun RestoreSection(
     restoreManifest: RestoreManifest?,
+    restoreSessions: List<RestoreSessionSummary>?,
     restoreProgress: RestoreProgress?,
     restoreMessage: String,
     verification: BackupVerificationProgress?,
@@ -433,7 +496,7 @@ private fun RestoreSection(
         ) {
             Text("بازیابی از نسخهٔ پشتیبان", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                "پوشهٔ پشتیبان (پوشه‌ای که manifest.json در آن است) را انتخاب کن؛ فایل‌هایی که در مقصد هم‌نام دارند بدون بازنویسی رد می‌شوند.",
+                "ریشهٔ درایو USB (یا پوشهٔ جلسه) را انتخاب کن؛ جلسه‌های پشتیبان و پاک‌سازی که manifest معتبر دارند فهرست می‌شوند. فایل‌هایی که در مقصد هم‌نام دارند بدون بازنویسی رد می‌شوند و هش هر فایل پس از بازیابی بررسی می‌شود.",
                 color = Muted,
                 fontSize = 14.sp
             )
@@ -595,3 +658,6 @@ private fun formatSize(size: Long): String = when {
     size >= 1_000L -> "%.0f کیلوبایت".format(Locale.ROOT, size / 1_000.0)
     else -> "$size بایت"
 }
+
+private fun formatSessionTime(time: Long): String =
+    SimpleDateFormat("yyyy/MM/dd · HH:mm", Locale.forLanguageTag("fa-IR")).format(Date(time))

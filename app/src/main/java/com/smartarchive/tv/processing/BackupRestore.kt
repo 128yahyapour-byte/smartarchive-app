@@ -21,10 +21,23 @@ object BackupRestore {
         val sha256: String?
     )
 
-    fun readManifest(context: Context, backupTreeUri: Uri): RestoreManifest {
+    /**
+     * پوشهٔ جلسه: اگر انتخاب‌شده یک سند SAF (پوشهٔ جلسه به‌صورت مستقیم) باشد، همان
+     * پوشه؛ در غیر این صورت ریشهٔ درخت انتخاب‌شده.
+     */
+    private fun sessionFolder(context: Context, uri: Uri): TreeFolder {
         val resolver = context.contentResolver
-        val root = rootTreeFolder(resolver, backupTreeUri)
-        val manifest = root.child("manifest.json")
+        return if (DocumentsContract.isDocumentUri(context, uri)) {
+            TreeFolder(resolver, uri, uri)
+        } else {
+            rootTreeFolder(resolver, uri)
+        }
+    }
+
+    fun readManifest(context: Context, backupTreeUri: Uri): RestoreManifest {
+        val folder = sessionFolder(context, backupTreeUri)
+        val resolver = folder.resolver
+        val manifest = folder.child("manifest.json")
             ?: throw IOException("در این پوشه فایل manifest.json پیدا نشد")
         val json = resolver.openInputStream(manifest.uri)?.use { input ->
             input.readBytes().toString(Charsets.UTF_8)
@@ -52,7 +65,83 @@ object BackupRestore {
             )
         }
         return RestoreManifest(
-            dirUri = backupTreeUri.toString(),
+            dirUri = folder.documentUri.toString(),
+            createdMs = rootObject.optLong("created_ms", 0L),
+            items = items
+        )
+    }
+
+    /**
+     * پس از انتخاب ریشهٔ USB، همهٔ جلسه‌های پشتیبان و پاک‌سازی که manifest معتبر
+     * دارند را تا دو سطح پایین پیدا می‌کند.
+     */
+    fun listSessions(context: Context, rootTreeUri: Uri): List<RestoreSessionSummary> {
+        val resolver = context.contentResolver
+        val root = rootTreeFolder(resolver, rootTreeUri)
+        val found = mutableListOf<RestoreSessionSummary>()
+        fun inspect(name: String, folder: TreeFolder) {
+            runCatching {
+                val parsed = readManifestIn(folder)
+                if (parsed.items.isNotEmpty()) {
+                    found.add(
+                        RestoreSessionSummary(
+                            folderName = name,
+                            dirUri = folder.documentUri.toString(),
+                            createdMs = parsed.createdMs,
+                            fileCount = parsed.items.size,
+                            totalBytes = parsed.items.sumOf { it.sizeBytes }
+                        )
+                    )
+                }
+            }
+        }
+        runCatching { inspect("این پوشه", root) }
+        runCatching {
+            root.children().filter { it.mimeType == DocumentsContract.Document.MIME_TYPE_DIR }.forEach { child ->
+                val childFolder = TreeFolder(resolver, rootTreeUri, child.uri)
+                inspect(child.name, childFolder)
+                runCatching {
+                    childFolder.children()
+                        .filter { it.mimeType == DocumentsContract.Document.MIME_TYPE_DIR }
+                        .forEach { grandchild ->
+                            inspect("${child.name} / ${grandchild.name}", TreeFolder(resolver, rootTreeUri, grandchild.uri))
+                        }
+                }
+            }
+        }
+        return found.distinctBy { it.dirUri }.sortedByDescending { it.createdMs }
+    }
+
+    private fun readManifestIn(folder: TreeFolder): RestoreManifest {
+        val resolver = folder.resolver
+        val manifest = folder.child("manifest.json")
+            ?: throw IOException("در این پوشه فایل manifest.json پیدا نشد")
+        val json = resolver.openInputStream(manifest.uri)?.use { input ->
+            input.readBytes().toString(Charsets.UTF_8)
+        } ?: throw IOException("خواندن manifest.json انجام نشد")
+
+        val rootObject = JSONObject(json)
+        if (rootObject.optInt("version", 0) < 1) throw IOException("این پوشه نسخهٔ پشتیبان شناخته‌شده‌ای نیست")
+        val media = rootObject.optJSONArray("media") ?: JSONArray()
+        val items = mutableListOf<RestoreItem>()
+        for (index in 0 until media.length()) {
+            val item = media.optJSONObject(index) ?: continue
+            val name = item.optString("name", "")
+            val path = item.optString("path", "")
+            if (name.isBlank() || path.isBlank()) continue
+            items.add(
+                RestoreItem(
+                    fileName = name,
+                    mediaUri = item.optString("uri", ""),
+                    mimeType = item.optString("mime", "application/octet-stream"),
+                    path = path,
+                    sizeBytes = item.optLong("size_bytes", 0L),
+                    sha256 = item.optString("sha256", "")
+                )
+            )
+        }
+        return RestoreManifest(
+            dirUri = folder.documentUri.toString(),
             createdMs = rootObject.optLong("created_ms", 0L),
             items = items
         )
@@ -64,7 +153,7 @@ object BackupRestore {
         onProgress: (BackupVerificationProgress) -> Unit
     ): BackupVerificationProgress {
         val resolver = context.contentResolver
-        val root = rootTreeFolder(resolver, backupTreeUri)
+        val root = sessionFolder(context, backupTreeUri)
         val manifest = root.child("manifest.json")
             ?: throw IOException("در این پوشه فایل manifest.json پیدا نشد")
         val json = resolver.openInputStream(manifest.uri)?.use { input ->
@@ -228,7 +317,7 @@ object BackupRestore {
         onProgress: (RestoreProgress) -> Unit
     ): RestoreResult {
         val resolver = context.contentResolver
-        val backupRoot = rootTreeFolder(resolver, backupTreeUri)
+        val backupRoot = sessionFolder(context, backupTreeUri)
         val destination = rootTreeFolder(resolver, destinationTreeUri)
         val destinationNames = destination.children().mapTo(mutableSetOf()) { it.name }
 
