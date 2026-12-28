@@ -26,6 +26,7 @@ import com.smartarchive.tv.data.DuplicateCleanupEligibility
 import com.smartarchive.tv.data.DuplicateCleanupState
 import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.MediaPage
+import com.smartarchive.tv.data.MemoryYear
 import com.smartarchive.tv.data.PersonCluster
 import com.smartarchive.tv.data.PersonFacesPage
 import com.smartarchive.tv.data.PlaceProgress
@@ -53,6 +54,7 @@ import com.smartarchive.tv.processing.AutoBackupScheduler
 import com.smartarchive.tv.processing.BackupRestore
 import com.smartarchive.tv.processing.BackupScheduler
 import com.smartarchive.tv.processing.DriveHealth
+import com.smartarchive.tv.processing.MemoriesScheduler
 import com.smartarchive.tv.processing.DuplicateCleanup
 import com.smartarchive.tv.processing.PlacesScheduler
 import kotlinx.coroutines.Dispatchers
@@ -89,6 +91,7 @@ data class ArchiveUiState(
     val screensaverCollectionId: Long? = null,
     val autoBackupEnabled: Boolean = false,
     val autoBackupIntervalDays: Int = 7,
+    val memoriesPending: Int = 0,
     val sensitiveUris: Set<String> = emptySet(),
     val favoriteUris: Set<String> = emptySet(),
     val duplicateCleanup: DuplicateCleanupState = DuplicateCleanupState(),
@@ -159,6 +162,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 screensaverCollectionId = screensaverCollectionId,
                 autoBackupEnabled = autoBackupEnabled,
                 autoBackupIntervalDays = autoBackupIntervalDays,
+                memoriesPending = database.memoriesPendingCount(),
                 treeSources = treeSources,
                 dashboardDrives = dashboardDrives,
                 lastBackupAt = database.lastBackupFinishedMs(),
@@ -641,6 +645,26 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             database.removeManualTag(mediaUri, label)
         }
+    }
+
+    fun refreshMemoriesProgress() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.value = _state.value.copy(memoriesPending = database.memoriesPendingCount())
+        }
+    }
+
+    fun startMemoriesScan() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (database.memoriesPendingCount() > 0) MemoriesScheduler.schedule(getApplication())
+        }
+    }
+
+    suspend fun memoryYears(): List<MemoryYear> = withContext(Dispatchers.IO) {
+        database.memoryYears()
+    }
+
+    suspend fun memoryMedia(year: Int, offset: Int): MediaPage = withContext(Dispatchers.IO) {
+        database.memoryMediaPage(year, offset)
     }
 
     private val _arrangeState = MutableStateFlow(ArrangeUiState())

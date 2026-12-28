@@ -41,8 +41,16 @@ data class DetectedFace(
     val left: Float,
     val top: Float,
     val right: Float,
-    val bottom: Float
+    val bottom: Float,
+    val embedding: FloatArray? = null,
+    val geometry: FloatArray? = null,
+    val quality: Float = 0f,
+    val embeddingModel: Int = 0
 )
+
+const val FACE_EMBEDDING_MODEL_VERSION = 1
+const val FACE_EMBEDDING_DIMENSIONS = 512
+const val VISUAL_LABEL_MODEL_VERSION = 2
 
 data class PersonFace(
     val id: Long,
@@ -62,7 +70,8 @@ data class PersonCluster(
     val name: String,
     val faceCount: Int,
     val reviewCount: Int,
-    val preview: PersonFace?
+    val preview: PersonFace?,
+    val averageConfidence: Float = 0f
 )
 
 data class PeoplePage(
@@ -168,6 +177,17 @@ data class VideoSceneTask(
 data class SimilarityMediaTask(
     val mediaUri: String,
     val mimeType: String
+)
+
+data class MemoryYear(
+    val year: Int,
+    val count: Int,
+    val previewUri: String?
+)
+
+data class MemoryYearPage(
+    val years: List<MemoryYear>,
+    val hasMore: Boolean
 )
 
 data class SimilaritySceneTask(

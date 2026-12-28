@@ -163,24 +163,14 @@ private fun FavoriteCard(entry: MediaEntry, onClick: () -> Unit) {
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .height(184.dp)
+            .height(148.dp)
             .onFocusChanged { focused = it.isFocused },
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = Panel),
         border = if (focused) BorderStroke(3.dp, Mint) else BorderStroke(1.dp, Color(0xFF29434D)),
         elevation = CardDefaults.cardElevation(defaultElevation = if (focused) 7.dp else 1.dp)
     ) {
-        Column {
-            FavoriteThumbnail(entry = entry, modifier = Modifier.fillMaxWidth().height(112.dp))
-            Text(
-                entry.name,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                color = Paper,
-                fontSize = 14.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        FavoriteThumbnail(entry = entry, modifier = Modifier.fillMaxWidth().height(112.dp))
     }
 }
 

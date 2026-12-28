@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.smartarchive.tv.data.ArchiveDatabase
+import com.smartarchive.tv.data.VISUAL_LABEL_MODEL_VERSION
 import java.io.IOException
 import java.util.concurrent.CancellationException
 
@@ -29,29 +30,57 @@ class ArchiveWorker(
                     )
                 }
                 database.nextUnanalyzed() != null -> {
-                    for (index in 0 until 4) {
-                        val item = database.nextUnanalyzed() ?: break
-                        analysisStep = true
-                        try {
-                            val result = MediaAnalyzer(applicationContext).analyze(
-                                item.uri,
-                                item.isVideo,
-                                includeLabels = !item.analyzed
-                            )
-                            if (item.analyzed) {
-                                database.markFacesIndexed(item.uri, result.faces)
-                            } else {
-                                database.markAnalyzed(item.uri, result.faces, result.labels)
+                    val analyzer = MediaAnalyzer(applicationContext)
+                    try {
+                        for (index in 0 until 4) {
+                            val item = database.nextUnanalyzed() ?: break
+                            analysisStep = true
+                            var labelsOnly = false
+                            try {
+                                val needsLabels = database.mediaLabelModel(item.uri) < VISUAL_LABEL_MODEL_VERSION
+                                if (item.analyzed && item.facesIndexed && needsLabels) {
+                                    labelsOnly = true
+                                    val labels = analyzer.analyzeLabels(
+                                        item.uri,
+                                        item.isVideo,
+                                        item.faceCount.coerceAtLeast(0)
+                                    )
+                                    database.markLabelsIndexed(item.uri, labels)
+                                } else {
+                                    val includeLabels = !item.analyzed || needsLabels
+                                    val result = analyzer.analyze(
+                                        item.uri,
+                                        item.isVideo,
+                                        includeLabels = includeLabels
+                                    )
+                                    if (item.analyzed && !includeLabels) {
+                                        database.markFacesIndexed(item.uri, result.faces)
+                                    } else {
+                                        database.markAnalyzed(item.uri, result.faces, result.labels)
+                                    }
+                                }
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (error: SecurityException) {
+                                throw error
+                            } catch (error: IOException) {
+                                throw error
+                            } catch (error: Exception) {
+                                if (labelsOnly) {
+                                    database.markLabelsFailed(
+                                        item.uri,
+                                        error.message ?: "تشخیص برچسب‌ها انجام نشد"
+                                    )
+                                } else {
+                                    database.markAnalysisFailed(
+                                        item.uri,
+                                        error.message ?: "تحلیل این فایل انجام نشد"
+                                    )
+                                }
                             }
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (error: SecurityException) {
-                            throw error
-                        } catch (error: IOException) {
-                            throw error
-                        } catch (error: Exception) {
-                            database.markAnalysisFailed(item.uri, error.message ?: "تحلیل این فایل انجام نشد")
                         }
+                    } finally {
+                        analyzer.close()
                     }
                 }
                 !database.isVideoSceneProcessingPaused() && database.nextVideoSceneTask() != null -> {

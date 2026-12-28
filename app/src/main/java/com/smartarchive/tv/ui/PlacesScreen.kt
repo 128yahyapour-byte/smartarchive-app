@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -377,7 +378,7 @@ private fun PlaceMediaCard(entry: MediaEntry, suggested: Boolean, onOpen: () -> 
         onClick = onOpen,
         modifier = Modifier
             .fillMaxWidth()
-            .height(168.dp)
+            .height(140.dp)
             .onFocusChanged { focused = it.isFocused },
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = Panel),
@@ -387,20 +388,12 @@ private fun PlaceMediaCard(entry: MediaEntry, suggested: Boolean, onOpen: () -> 
         Column {
             PlacePreview(uri = entry.uri, modifier = Modifier.fillMaxWidth().height(104.dp))
             Text(
-                entry.name,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                color = Paper,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
                 when {
                     suggested -> "پیشنهادشده"
                     entry.isVideo -> "ویدیو"
                     else -> "عکس"
                 },
-                modifier = Modifier.padding(horizontal = 8.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                 color = if (suggested) Gold else Muted,
                 fontSize = 11.sp
             )
@@ -415,21 +408,14 @@ private fun PlaceSuggestionCard(
     onDismiss: () -> Unit
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth().height(224.dp),
+        modifier = Modifier.fillMaxWidth().height(196.dp),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = Panel),
         border = BorderStroke(1.dp, Gold)
     ) {
         Column {
             PlacePreview(uri = suggestion.mediaUri, modifier = Modifier.fillMaxWidth().height(100.dp))
-            Text(
-                suggestion.mediaName,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                color = Paper,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier.padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)

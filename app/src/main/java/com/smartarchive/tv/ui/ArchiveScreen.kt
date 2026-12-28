@@ -106,6 +106,7 @@ import com.smartarchive.tv.data.RestoreItem
 import com.smartarchive.tv.data.RestoreManifest
 import com.smartarchive.tv.data.RestoreProgress
 import com.smartarchive.tv.data.RestoreSessionSummary
+import com.smartarchive.tv.data.MemoryYear
 import com.smartarchive.tv.data.SearchCriteria
 import com.smartarchive.tv.data.SearchMediaResult
 import com.smartarchive.tv.data.SearchOptions
@@ -131,6 +132,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private val Ink = Color(0xFF0D1920)
 private val Panel = Color(0xFF14262F)
@@ -243,6 +245,10 @@ fun ArchiveScreen(
     loadManualTags: suspend (String) -> List<String>,
     onAddManualTag: (String, String) -> Unit,
     onRemoveManualTag: (String, String) -> Unit,
+    loadMemoryYears: suspend () -> List<MemoryYear>,
+    loadMemoryMedia: suspend (Int, Int) -> MediaPage,
+    onOpenMemories: () -> Unit,
+    onRefreshMemories: () -> Unit,
     arrangeState: ArrangeUiState,
     onBuildArrangePlan: (ArrangeRules) -> Unit,
     onDiscardArrangePlan: (Long) -> Unit,
@@ -268,6 +274,7 @@ fun ArchiveScreen(
     var showCleanupHistory by remember { mutableStateOf(false) }
     var showDashboard by remember { mutableStateOf(false) }
     var showFavorites by remember { mutableStateOf(false) }
+    var showMemories by remember { mutableStateOf(false) }
     var slideshowSource by remember { mutableStateOf<SlideshowSource?>(null) }
     var currentPerson by remember { mutableStateOf<PersonCluster?>(null) }
     var currentCollection by remember { mutableStateOf<ArchiveCollection?>(null) }
@@ -282,6 +289,17 @@ fun ArchiveScreen(
     fun openMedia(entry: MediaEntry, positionMs: Long = 0L) {
         selectedMediaPositionMs = positionMs.coerceAtLeast(0L)
         selectedMedia = entry
+    }
+
+    fun startMemoriesSlideshow(year: Int) {
+        val calendar = java.util.Calendar.getInstance()
+        calendar.set(year, calendar.get(java.util.Calendar.MONTH), calendar.get(java.util.Calendar.DAY_OF_MONTH), 0, 0, 0)
+        calendar.set(java.util.Calendar.MILLISECOND, 0)
+        val from = calendar.timeInMillis
+        calendar.add(java.util.Calendar.DAY_OF_MONTH, 1)
+        slideshowSource = SlideshowSource.search(
+            SearchCriteria(dateFrom = from, dateUntil = calendar.timeInMillis, mediaType = "all")
+        )
     }
 
     fun navigateToSection(section: String) {
@@ -402,6 +420,7 @@ fun ArchiveScreen(
                     showCleanupHistory = false
                     showDashboard = false
                     showFavorites = false
+                    showMemories = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -418,6 +437,7 @@ fun ArchiveScreen(
                     showCleanupHistory = false
                     showDashboard = false
                     showFavorites = false
+                    showMemories = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -434,6 +454,7 @@ fun ArchiveScreen(
                     showCleanupHistory = false
                     showDashboard = false
                     showFavorites = false
+                    showMemories = false
                     currentCollection = null
                     currentPerson = null
                 })
@@ -450,6 +471,7 @@ fun ArchiveScreen(
                     showCleanupHistory = false
                     showDashboard = false
                     showFavorites = false
+                    showMemories = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -466,6 +488,7 @@ fun ArchiveScreen(
                     showCleanupHistory = false
                     showDashboard = false
                     showFavorites = false
+                    showMemories = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -482,6 +505,7 @@ fun ArchiveScreen(
                     showCleanupHistory = false
                     showDashboard = false
                     showFavorites = false
+                    showMemories = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -498,6 +522,7 @@ fun ArchiveScreen(
                     showCleanupHistory = false
                     showDashboard = false
                     showFavorites = false
+                    showMemories = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -514,6 +539,7 @@ fun ArchiveScreen(
                     showCleanupHistory = false
                     showDashboard = false
                     showFavorites = false
+                    showMemories = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -530,6 +556,7 @@ fun ArchiveScreen(
                     showCleanupHistory = false
                     showDashboard = false
                     showFavorites = false
+                    showMemories = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -546,6 +573,7 @@ fun ArchiveScreen(
                     showCleanupHistory = false
                     showDashboard = false
                     showFavorites = false
+                    showMemories = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -583,6 +611,24 @@ fun ArchiveScreen(
                 })
                 SectionButton("علاقه‌مندی‌ها", selected = showFavorites, onClick = {
                     showFavorites = true
+                    showMemories = false
+                    showDashboard = false
+                    showCleanupHistory = false
+                    showArrange = false
+                    showSettings = false
+                    showPlaces = false
+                    showBackup = false
+                    showSimilarMedia = false
+                    showVideoScenes = false
+                    showSearch = false
+                    showPeople = false
+                    showCollections = false
+                    currentPerson = null
+                    currentCollection = null
+                })
+                SectionButton("خاطرات", selected = showMemories, onClick = {
+                    showMemories = true
+                    showFavorites = false
                     showDashboard = false
                     showCleanupHistory = false
                     showArrange = false
@@ -746,6 +792,15 @@ fun ArchiveScreen(
                     favoriteCount = state.favoriteUris.size,
                     onOpen = { entry -> openMedia(entry) },
                     onStartSlideshow = { slideshowSource = SlideshowSource.favorites() }
+                )
+                showMemories -> MemoriesView(
+                    pendingCount = state.memoriesPending,
+                    loadYears = loadMemoryYears,
+                    loadYearMedia = loadMemoryMedia,
+                    onOpen = { entry -> openMedia(entry) },
+                    onStartSlideshow = { year -> startMemoriesSlideshow(year) },
+                    onStarted = onOpenMemories,
+                    onRefresh = onRefreshMemories
                 )
                 state.media.isEmpty() -> EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
                 showCollections && currentCollection == null -> CollectionsView(
@@ -974,33 +1029,23 @@ private fun MediaTimeline(
 
 @Composable
 private fun MediaCard(entry: MediaEntry, onClick: () -> Unit) {
-    FocusCard(onClick = onClick, modifier = Modifier.width(188.dp).height(154.dp)) {
-        Column {
-            Box(modifier = Modifier.fillMaxWidth().height(112.dp)) {
-                MediaThumbnail(entry = entry, targetSize = 420, modifier = Modifier.fillMaxSize())
-                if (entry.isVideo) {
-                    Surface(
-                        color = Ink.copy(alpha = 0.82f),
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp)
-                    ) {
-                        Text(
-                            text = if (entry.durationMs > 0) "ویدیو · ${formatDuration(entry.durationMs)}" else "ویدیو",
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            color = Paper,
-                            fontSize = 12.sp
-                        )
-                    }
+    FocusCard(onClick = onClick, modifier = Modifier.width(188.dp).height(122.dp)) {
+        Box(modifier = Modifier.fillMaxWidth().height(112.dp)) {
+            MediaThumbnail(entry = entry, targetSize = 420, modifier = Modifier.fillMaxSize())
+            if (entry.isVideo) {
+                Surface(
+                    color = Ink.copy(alpha = 0.82f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp)
+                ) {
+                    Text(
+                        text = if (entry.durationMs > 0) "ویدیو · ${formatDuration(entry.durationMs)}" else "ویدیو",
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        color = Paper,
+                        fontSize = 12.sp
+                    )
                 }
             }
-            Text(
-                text = entry.name,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                color = Paper,
-                fontSize = 14.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }
@@ -1133,7 +1178,7 @@ private fun MediaDetailDialog(
         ) {
             Column(modifier = Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(entry.name, color = Paper, fontSize = 23.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text("جزئیات رسانه", color = Paper, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
                     TextButton(onClick = onDismiss) { Text("بستن") }
                 }
                 Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -1161,7 +1206,7 @@ private fun MediaDetailDialog(
                         } else {
                             DetailLine("چهره‌ها", entry.faceCount.coerceAtLeast(0).toString())
                             if (entry.labels.isNotEmpty()) {
-                                Text("برچسب‌های تصویری", color = Gold, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                                Text("برچسب‌ها، دسته‌ها و مناسبت‌ها", color = Gold, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                                 Text(entry.labels.joinToString("، "), color = Paper, fontSize = 15.sp)
                             }
                         }
@@ -1308,6 +1353,9 @@ private fun formatBytes(size: Long): String = when {
     else -> "$size بایت"
 }
 
+private fun formatSimilarity(confidence: Float): String =
+    "${(confidence.coerceIn(0f, 1f) * 100f).roundToInt()}٪"
+
 
 
 @Composable
@@ -1331,7 +1379,7 @@ private fun PeopleView(
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Surface(color = Panel, shape = RoundedCornerShape(12.dp)) {
             Text(
-                "تشخیص چهره انجام می‌شود، اما هویت افراد خودکار شناسایی نمی‌شود. چهره‌های تازه برای نام‌گذاری یا ادغام در انتظار بازبینی‌اند.",
+                "چهره‌ها بر پایهٔ ویژگی‌های صورت به‌طور خودکار گروه‌بندی می‌شوند و تصاویر با فاصلهٔ سنی با آستانهٔ محتاطانه تطبیق داده می‌شوند. نام‌گذاری، ادغام یا تفکیک شما در تحلیل دوباره محفوظ می‌ماند.",
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 color = Muted,
                 fontSize = 16.sp
@@ -1445,7 +1493,16 @@ private fun PersonDetailView(
                     fontSize = 25.sp,
                     fontWeight = FontWeight.SemiBold
                 )
-                Text("${person.faceCount} چهره · ${person.reviewCount} نیازمند بازبینی", color = Muted, fontSize = 16.sp)
+                Text(
+                    text = buildString {
+                        append(person.faceCount).append(" چهره · ").append(person.reviewCount).append(" نیازمند بازبینی")
+                        if (person.averageConfidence > 0.01f) {
+                            append(" · شباهت میانگین ").append(formatSimilarity(person.averageConfidence))
+                        }
+                    },
+                    color = Muted,
+                    fontSize = 16.sp
+                )
             }
             Text("${selectedFaceIds.size} انتخاب‌شده", color = Mint, fontSize = 17.sp)
         }
@@ -1579,6 +1636,10 @@ private fun FaceSelectionCard(
             Text(
                 text = when {
                     selected -> "انتخاب‌شده"
+                    face.confidence > 0.01f && needsReview ->
+                        "بازبینی · شباهت ${formatSimilarity(face.confidence)}"
+                    face.confidence > 0.01f ->
+                        "بازبینی‌شده · شباهت ${formatSimilarity(face.confidence)}"
                     needsReview -> "نیازمند بازبینی"
                     else -> "بازبینی‌شده"
                 },

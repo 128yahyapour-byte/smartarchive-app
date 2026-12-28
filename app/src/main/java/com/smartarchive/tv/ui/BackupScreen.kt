@@ -373,7 +373,7 @@ private fun BackupSelectionCard(
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .height(168.dp)
+            .height(140.dp)
             .onFocusChanged { focused = it.isFocused },
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = Panel),
@@ -383,16 +383,8 @@ private fun BackupSelectionCard(
         Column {
             BackupThumbnail(entry = entry, modifier = Modifier.fillMaxWidth().height(104.dp))
             Text(
-                entry.name,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                color = Paper,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
                 if (selected) "انتخاب‌شده" else "برای پشتیبان",
-                modifier = Modifier.padding(horizontal = 8.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                 color = if (selected) Mint else Muted,
                 fontSize = 11.sp
             )

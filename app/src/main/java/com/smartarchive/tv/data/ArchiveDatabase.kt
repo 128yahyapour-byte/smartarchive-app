@@ -4,19 +4,34 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.GregorianCalendar
 import java.util.Locale
+import kotlin.math.sqrt
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 14) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 17) {
     private data class ExistingFace(
         val id: Long,
         val left: Float,
         val top: Float,
         val right: Float,
-        val bottom: Float
+        val bottom: Float,
+        val personId: Long,
+        val reviewed: Boolean
+    )
+
+    private data class FaceAssignmentCandidate(
+        val personId: Long,
+        val centroidSimilarity: Float
+    )
+
+    private data class FaceMatch(
+        val personId: Long,
+        val similarity: Float
     )
 
     private data class SimilarityCandidate(
@@ -59,7 +74,10 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 longitude REAL,
                 place_id INTEGER,
                 sensitive INTEGER NOT NULL DEFAULT 0,
-                favorite INTEGER NOT NULL DEFAULT 0
+                favorite INTEGER NOT NULL DEFAULT 0,
+                memory_scanned INTEGER NOT NULL DEFAULT 0,
+                face_embedding_model INTEGER NOT NULL DEFAULT 0,
+                label_model INTEGER NOT NULL DEFAULT 0
             )""".trimIndent()
         )
         db.execSQL("CREATE INDEX media_date_idx ON media(date_taken DESC)")
@@ -141,6 +159,46 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         if (oldVersion < 12) createCleanupHistoryTables(db)
         if (oldVersion < 13) createFavoriteColumn(db)
         if (oldVersion < 14) createAutoBackupTables(db)
+        if (oldVersion < 15) createMemoriesTables(db)
+        if (oldVersion < 16) upgradeFaceRecognition(db)
+        if (oldVersion < 17) upgradeVisualLabels(db)
+    }
+
+    private fun upgradeVisualLabels(db: SQLiteDatabase) {
+        ensureColumn(db, "media", "label_model", "INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("UPDATE media SET label_model=0")
+    }
+
+    private fun upgradeFaceRecognition(db: SQLiteDatabase) {
+        ensureColumn(db, "media", "face_embedding_model", "INTEGER NOT NULL DEFAULT 0")
+        ensureColumn(db, "person_faces", "embedding", "BLOB")
+        ensureColumn(db, "person_faces", "embedding_model", "INTEGER NOT NULL DEFAULT 0")
+        ensureColumn(db, "person_faces", "geometry", "BLOB")
+        ensureColumn(db, "person_faces", "quality", "REAL NOT NULL DEFAULT 0")
+        ensureColumn(db, "people", "centroid", "BLOB")
+        ensureColumn(db, "people", "centroid_model", "INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("UPDATE media SET faces_indexed=0, face_embedding_model=0")
+        db.execSQL("UPDATE person_faces SET embedding=NULL, embedding_model=0")
+        db.execSQL("UPDATE people SET centroid=NULL, centroid_model=0")
+    }
+
+    private fun createMemoriesTables(db: SQLiteDatabase) {
+        val columns = mutableListOf<String>()
+        db.rawQuery("PRAGMA table_info(media)", null).use { rows ->
+            val nameColumn = rows.getColumnIndex("name")
+            while (rows.moveToNext()) columns.add(rows.getString(nameColumn))
+        }
+        if (!columns.contains("memory_scanned")) {
+            db.execSQL("ALTER TABLE media ADD COLUMN memory_scanned INTEGER NOT NULL DEFAULT 0")
+        }
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS memory_days (
+                media_uri TEXT PRIMARY KEY NOT NULL,
+                year INTEGER NOT NULL,
+                mmdd TEXT NOT NULL
+            )""".trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS memory_days_mmdd_idx ON memory_days(mmdd, year)")
     }
 
     private fun createAutoBackupTables(db: SQLiteDatabase) {
@@ -456,7 +514,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         db.execSQL(
             """CREATE TABLE people (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL DEFAULT ''
+                name TEXT NOT NULL DEFAULT '',
+                centroid BLOB,
+                centroid_model INTEGER NOT NULL DEFAULT 0
             )""".trimIndent()
         )
         db.execSQL(
@@ -470,6 +530,10 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 person_id INTEGER NOT NULL,
                 confidence REAL NOT NULL DEFAULT 0,
                 reviewed INTEGER NOT NULL DEFAULT 0,
+                embedding BLOB,
+                embedding_model INTEGER NOT NULL DEFAULT 0,
+                geometry BLOB,
+                quality REAL NOT NULL DEFAULT 0,
                 FOREIGN KEY(media_uri) REFERENCES media(uri) ON DELETE CASCADE,
                 FOREIGN KEY(person_id) REFERENCES people(id) ON DELETE CASCADE
             )""".trimIndent()
@@ -630,8 +694,15 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
             COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
             FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
-            WHERE m.analyzed=0 OR m.faces_indexed=0 GROUP BY m.uri ORDER BY m.date_taken ASC LIMIT 1""",
-        null
+            WHERE m.analyzed=0 OR m.faces_indexed=0 OR m.face_embedding_model<>? OR m.label_model<>?
+            GROUP BY m.uri
+            ORDER BY CASE WHEN m.analyzed=1 AND EXISTS (
+                SELECT 1 FROM person_faces f WHERE f.media_uri=m.uri AND f.reviewed=1
+            ) THEN 0 ELSE 1 END, m.date_taken ASC LIMIT 1""",
+        arrayOf(
+            FACE_EMBEDDING_MODEL_VERSION.toString(),
+            VISUAL_LABEL_MODEL_VERSION.toString()
+        )
     ).use { cursor -> if (cursor.moveToFirst()) cursor.toMediaEntry() else null }
 
     fun markAnalyzed(uri: String, faces: List<DetectedFace>, labels: List<Pair<String, Float>>) {
@@ -639,25 +710,13 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         db.beginTransaction()
         try {
             persistFaceDetections(db, uri, faces)
-            // برچسب‌های دستی (اطمینان ۱-) از پاک‌سازی اسکن دوباره محفوظ می‌مانند.
-            db.delete("tags", "media_uri=? AND confidence>=0", arrayOf(uri))
-            labels.forEach { (label, confidence) ->
-                db.insertWithOnConflict(
-                    "tags",
-                    null,
-                    ContentValues().apply {
-                        put("media_uri", uri)
-                        put("label", label)
-                        put("confidence", confidence)
-                    },
-                    SQLiteDatabase.CONFLICT_REPLACE
-                )
-            }
+            writeAutoLabels(db, uri, labels)
             db.update(
                 "media",
                 ContentValues().apply {
                     put("analyzed", 1)
                     put("analysis_error", "")
+                    put("label_model", VISUAL_LABEL_MODEL_VERSION)
                 },
                 "uri=?",
                 arrayOf(uri)
@@ -666,6 +725,61 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         } finally {
             db.endTransaction()
         }
+    }
+
+    fun markLabelsIndexed(uri: String, labels: List<Pair<String, Float>>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            // برچسب‌های دستی (اطمینان ۱-) از پاک‌سازی اسکن دوباره محفوظ می‌مانند.
+            writeAutoLabels(db, uri, labels)
+            db.update(
+                "media",
+                ContentValues().apply {
+                    put("analyzed", 1)
+                    put("analysis_error", "")
+                    put("label_model", VISUAL_LABEL_MODEL_VERSION)
+                },
+                "uri=?",
+                arrayOf(uri)
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun writeAutoLabels(db: SQLiteDatabase, uri: String, labels: List<Pair<String, Float>>) {
+        db.delete("tags", "media_uri=? AND confidence>=0", arrayOf(uri))
+        labels.forEach { (label, confidence) ->
+            db.insertWithOnConflict(
+                "tags",
+                null,
+                ContentValues().apply {
+                    put("media_uri", uri)
+                    put("label", label)
+                    put("confidence", confidence)
+                },
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+        }
+    }
+
+    fun mediaLabelModel(uri: String): Int = readableDatabase.rawQuery(
+        "SELECT label_model FROM media WHERE uri=?",
+        arrayOf(uri)
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else VISUAL_LABEL_MODEL_VERSION }
+
+    fun markLabelsFailed(uri: String, reason: String) {
+        writableDatabase.update(
+            "media",
+            ContentValues().apply {
+                put("label_model", VISUAL_LABEL_MODEL_VERSION)
+                put("analysis_error", reason.take(180))
+            },
+            "uri=?",
+            arrayOf(uri)
+        )
     }
 
     fun markFacesIndexed(uri: String, faces: List<DetectedFace>) {
@@ -679,18 +793,42 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         }
     }
 
+    private data class PersistedFace(
+        val id: Long,
+        val reviewed: Boolean,
+        val embedding: FloatArray?,
+        val geometry: FloatArray?,
+        val quality: Float
+    )
+
     private fun persistFaceDetections(db: SQLiteDatabase, uri: String, detections: List<DetectedFace>) {
+        val dateTaken = db.rawQuery(
+            "SELECT date_taken FROM media WHERE uri=?",
+            arrayOf(uri)
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else 0L }
         val existing = db.rawQuery(
-            "SELECT id, left_norm, top_norm, right_norm, bottom_norm FROM person_faces WHERE media_uri=?",
+            """SELECT id, left_norm, top_norm, right_norm, bottom_norm, person_id, reviewed
+                FROM person_faces WHERE media_uri=?""",
             arrayOf(uri)
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
-                    add(ExistingFace(cursor.getLong(0), cursor.getFloat(1), cursor.getFloat(2), cursor.getFloat(3), cursor.getFloat(4)))
+                    add(
+                        ExistingFace(
+                            cursor.getLong(0),
+                            cursor.getFloat(1),
+                            cursor.getFloat(2),
+                            cursor.getFloat(3),
+                            cursor.getFloat(4),
+                            cursor.getLong(5),
+                            cursor.getInt(6) != 0
+                        )
+                    )
                 }
             }
         }.toMutableList()
 
+        val persisted = mutableListOf<PersistedFace>()
         detections.forEach { detection ->
             val bounds = DetectedFace(
                 detection.left.coerceIn(0f, 1f),
@@ -699,6 +837,13 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 detection.bottom.coerceIn(0f, 1f)
             )
             if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) return@forEach
+
+            val embedding = detection.embedding?.let { normalizeEmbedding(it) }
+            val geometry = detection.geometry?.takeIf { values ->
+                values.size == GEOMETRY_DIMENSIONS && values.all { it.isFinite() }
+            }
+            val quality = detection.quality.coerceIn(0f, 1f)
+            val model = if (embedding != null) detection.embeddingModel else 0
 
             val match = existing
                 .map { it to intersectionOverUnion(it, bounds) }
@@ -713,15 +858,22 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                         put("top_norm", bounds.top)
                         put("right_norm", bounds.right)
                         put("bottom_norm", bounds.bottom)
+                        put("quality", quality)
+                        if (embedding != null) {
+                            put("embedding", floatsToBlob(embedding))
+                            put("embedding_model", model)
+                        }
+                        if (geometry != null) put("geometry", floatsToBlob(geometry))
                     },
                     "id=?",
                     arrayOf(match.id.toString())
                 )
                 existing.remove(match)
+                persisted.add(PersistedFace(match.id, match.reviewed, embedding, geometry, quality))
             } else {
                 val personId = db.insert("people", null, ContentValues())
                 if (personId >= 0) {
-                    db.insert(
+                    val faceId = db.insert(
                         "person_faces",
                         null,
                         ContentValues().apply {
@@ -733,11 +885,44 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                             put("person_id", personId)
                             put("confidence", 0f)
                             put("reviewed", 0)
+                            put("quality", quality)
+                            if (embedding != null) {
+                                put("embedding", floatsToBlob(embedding))
+                                put("embedding_model", model)
+                            }
+                            if (geometry != null) put("geometry", floatsToBlob(geometry))
                         }
                     )
+                    if (faceId >= 0) {
+                        persisted.add(PersistedFace(faceId, false, embedding, geometry, quality))
+                    }
                 }
             }
         }
+
+        val affectedRemovedPeople = mutableSetOf<Long>()
+        existing.forEach { stale ->
+            if (!stale.reviewed) {
+                db.delete("person_faces", "id=?", arrayOf(stale.id.toString()))
+                affectedRemovedPeople.add(stale.personId)
+            }
+        }
+        deleteEmptyPeople(db)
+        affectedRemovedPeople.forEach { personId -> recomputePersonCentroid(db, personId) }
+        deleteEmptyPeople(db)
+
+        val reviewedPeopleToRefresh = mutableSetOf<Long>()
+        persisted.forEach { face ->
+            val embedding = face.embedding
+            if (embedding != null) {
+                if (face.reviewed) {
+                    personIdOfFace(db, face.id)?.let { reviewedPeopleToRefresh.add(it) }
+                } else {
+                    assignFaceToCluster(db, face.id, embedding, face.geometry, dateTaken)
+                }
+            }
+        }
+        reviewedPeopleToRefresh.forEach { personId -> recomputePersonCentroid(db, personId) }
 
         val faceCount = db.rawQuery(
             "SELECT COUNT(*) FROM person_faces WHERE media_uri=?",
@@ -748,10 +933,195 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             ContentValues().apply {
                 put("face_count", faceCount)
                 put("faces_indexed", 1)
+                put("face_embedding_model", FACE_EMBEDDING_MODEL_VERSION)
             },
             "uri=?",
             arrayOf(uri)
         )
+    }
+
+    private fun assignFaceToCluster(
+        db: SQLiteDatabase,
+        faceId: Long,
+        embedding: FloatArray,
+        geometry: FloatArray?,
+        dateTaken: Long
+    ) {
+        val currentPersonId = personIdOfFace(db, faceId) ?: return
+        recomputePersonCentroid(db, currentPersonId)
+
+        val candidates = db.rawQuery(
+            "SELECT id, centroid, centroid_model FROM people WHERE id<>?",
+            arrayOf(currentPersonId.toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val personId = cursor.getLong(0)
+                    val model = cursor.getInt(2)
+                    val centroid = if (cursor.isNull(1)) null else blobToFloats(cursor.getBlob(1))
+                    if (centroid != null && model == FACE_EMBEDDING_MODEL_VERSION) {
+                        add(
+                            FaceAssignmentCandidate(
+                                personId = personId,
+                                centroidSimilarity = cosineSimilarity(embedding, centroid)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+            .sortedByDescending { it.centroidSimilarity }
+            .take(CANDIDATE_LIMIT)
+
+        val bestMatch = candidates.asSequence()
+            .mapNotNull { candidate ->
+                bestExemplarMatch(db, candidate.personId, faceId, embedding, geometry, dateTaken)
+            }
+            .maxByOrNull { it.similarity }
+            ?: return
+
+        db.update(
+            "person_faces",
+            ContentValues().apply {
+                put("person_id", bestMatch.personId)
+                put("confidence", bestMatch.similarity)
+            },
+            "id=?",
+            arrayOf(faceId.toString())
+        )
+        deleteEmptyPeople(db)
+        recomputePersonCentroid(db, bestMatch.personId)
+        recomputePersonCentroid(db, currentPersonId)
+    }
+
+    private fun bestExemplarMatch(
+        db: SQLiteDatabase,
+        personId: Long,
+        queryFaceId: Long,
+        embedding: FloatArray,
+        geometry: FloatArray?,
+        queryDateTaken: Long
+    ): FaceMatch? {
+        var strongMatch: FaceMatch? = null
+        var possibleMatch: FaceMatch? = null
+        db.rawQuery(
+            """SELECT f.embedding, f.geometry, m.date_taken
+                FROM person_faces f JOIN media m ON m.uri=f.media_uri
+                WHERE f.person_id=? AND f.id<>? AND f.embedding IS NOT NULL AND f.embedding_model=?
+                ORDER BY f.quality DESC, f.id DESC LIMIT ?""",
+            arrayOf(
+                personId.toString(),
+                queryFaceId.toString(),
+                FACE_EMBEDDING_MODEL_VERSION.toString(),
+                EXEMPLAR_LIMIT.toString()
+            )
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val exemplar = blobToFloats(cursor.getBlob(0)) ?: continue
+                val exemplarGeometry = if (cursor.isNull(1)) null else blobToFloats(cursor.getBlob(1))
+                val exemplarDate = cursor.getLong(2)
+                val similarity = cosineSimilarity(embedding, exemplar)
+                val gapYears = FaceMatchPolicy.ageGapYears(queryDateTaken, exemplarDate)
+                when (FaceMatchPolicy.evaluate(similarity, gapYears, geometry, exemplarGeometry)) {
+                    FaceMatchPolicy.MatchLevel.STRONG -> {
+                        if (strongMatch == null || similarity > strongMatch.similarity) {
+                            strongMatch = FaceMatch(personId, similarity)
+                        }
+                    }
+                    FaceMatchPolicy.MatchLevel.POSSIBLE -> {
+                        if (possibleMatch == null || similarity > possibleMatch.similarity) {
+                            possibleMatch = FaceMatch(personId, similarity)
+                        }
+                    }
+                    FaceMatchPolicy.MatchLevel.NONE -> Unit
+                }
+            }
+        }
+        return strongMatch ?: possibleMatch
+    }
+
+    private fun recomputePersonCentroid(db: SQLiteDatabase, personId: Long) {
+        val sum = FloatArray(FACE_EMBEDDING_DIMENSIONS)
+        var count = 0
+        db.rawQuery(
+            "SELECT embedding FROM person_faces WHERE person_id=? AND embedding IS NOT NULL AND embedding_model=?",
+            arrayOf(personId.toString(), FACE_EMBEDDING_MODEL_VERSION.toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val unit = blobToFloats(cursor.getBlob(0))?.let { normalizeEmbedding(it) } ?: continue
+                for (i in sum.indices) sum[i] += unit[i]
+                count++
+            }
+        }
+        val centroid = if (count == 0) null else normalizeEmbedding(sum)
+        if (centroid == null) {
+            db.update(
+                "people",
+                ContentValues().apply {
+                    putNull("centroid")
+                    put("centroid_model", 0)
+                },
+                "id=?",
+                arrayOf(personId.toString())
+            )
+        } else {
+            db.update(
+                "people",
+                ContentValues().apply {
+                    put("centroid", floatsToBlob(centroid))
+                    put("centroid_model", FACE_EMBEDDING_MODEL_VERSION)
+                },
+                "id=?",
+                arrayOf(personId.toString())
+            )
+        }
+    }
+
+    private fun personIdOfFace(db: SQLiteDatabase, faceId: Long): Long? = db.rawQuery(
+        "SELECT person_id FROM person_faces WHERE id=?",
+        arrayOf(faceId.toString())
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+
+    private fun normalizeEmbedding(values: FloatArray): FloatArray? {
+        if (values.size != FACE_EMBEDDING_DIMENSIONS) return null
+        var squaredSum = 0.0
+        for (value in values) {
+            if (!value.isFinite()) return null
+            squaredSum += value * value
+        }
+        val norm = sqrt(squaredSum).toFloat()
+        if (norm <= 1e-8f) return null
+        return FloatArray(values.size) { values[it] / norm }
+    }
+
+    private fun cosineSimilarity(first: FloatArray, second: FloatArray): Float {
+        if (first.size != second.size || first.isEmpty()) return 0f
+        var dot = 0.0
+        var firstSquared = 0.0
+        var secondSquared = 0.0
+        for (i in first.indices) {
+            val a = first[i]
+            val b = second[i]
+            dot += a * b
+            firstSquared += a * a
+            secondSquared += b * b
+        }
+        val denominator = sqrt(firstSquared) * sqrt(secondSquared)
+        return if (denominator > 1e-8) (dot / denominator).toFloat() else 0f
+    }
+
+    private fun floatsToBlob(values: FloatArray): ByteArray {
+        val buffer = ByteBuffer.allocate(values.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+        for (value in values) buffer.putFloat(value)
+        return buffer.array()
+    }
+
+    private fun blobToFloats(blob: ByteArray?): FloatArray? {
+        if (blob == null || blob.isEmpty() || blob.size % 4 != 0) return null
+        val buffer = ByteBuffer.wrap(blob).order(ByteOrder.LITTLE_ENDIAN)
+        val values = FloatArray(blob.size / 4)
+        for (i in values.indices) values[i] = buffer.float
+        return values
     }
 
     private fun intersectionOverUnion(face: ExistingFace, bounds: DetectedFace): Float {
@@ -771,6 +1141,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 put("face_count", -1)
                 put("analyzed", 1)
                 put("faces_indexed", 1)
+                put("face_embedding_model", FACE_EMBEDDING_MODEL_VERSION)
+                put("label_model", VISUAL_LABEL_MODEL_VERSION)
                 put("analysis_error", reason.take(180))
             },
             "uri=?",
@@ -783,7 +1155,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         val rows = readableDatabase.rawQuery(
             """SELECT p.id, p.name, COUNT(f.id),
                 SUM(CASE WHEN f.reviewed=0 OR TRIM(p.name)='' THEN 1 ELSE 0 END),
-                (SELECT id FROM person_faces WHERE person_id=p.id ORDER BY reviewed ASC, id ASC LIMIT 1)
+                (SELECT id FROM person_faces WHERE person_id=p.id ORDER BY reviewed ASC, id ASC LIMIT 1),
+                AVG(CASE WHEN f.confidence>0 THEN f.confidence ELSE NULL END)
                 FROM people p JOIN person_faces f ON f.person_id=p.id
                 GROUP BY p.id ORDER BY 4 DESC, p.id DESC LIMIT ? OFFSET ?""",
             arrayOf((safeLimit + 1).toString(), offset.coerceAtLeast(0).toString())
@@ -796,7 +1169,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                             name = cursor.getString(1),
                             faceCount = cursor.getInt(2),
                             reviewCount = cursor.getInt(3),
-                            preview = if (cursor.isNull(4)) null else personFaceById(cursor.getLong(4))
+                            preview = if (cursor.isNull(4)) null else personFaceById(cursor.getLong(4)),
+                            averageConfidence = if (cursor.isNull(5)) 0f else cursor.getFloat(5)
                         )
                     )
                 }
@@ -864,8 +1238,11 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         val db = writableDatabase
         db.beginTransaction()
         try {
+            val sourcePeople = personIdsForFaces(db, faceIds)
             updateFaceSet(db, faceIds, targetPersonId, reviewed = true)
             deleteEmptyPeople(db)
+            recomputePersonCentroid(db, targetPersonId)
+            sourcePeople.forEach { personId -> recomputePersonCentroid(db, personId) }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -877,10 +1254,14 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         val db = writableDatabase
         db.beginTransaction()
         try {
+            val sourcePeople = personIdsForFaces(db, faceIds)
             val newPersonId = db.insert("people", null, ContentValues())
             if (newPersonId >= 0) {
-                updateFaceSet(db, faceIds, newPersonId, reviewed = false)
+                // The user chose this split deliberately, so automatic matching must not undo it.
+                updateFaceSet(db, faceIds, newPersonId, reviewed = true)
                 deleteEmptyPeople(db)
+                recomputePersonCentroid(db, newPersonId)
+                sourcePeople.forEach { personId -> recomputePersonCentroid(db, personId) }
             }
             db.setTransactionSuccessful()
         } finally {
@@ -904,9 +1285,23 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             )
             db.delete("people", "id=?", arrayOf(sourcePersonId.toString()))
             db.update("person_faces", ContentValues().apply { put("reviewed", 1) }, "person_id=?", arrayOf(targetPersonId.toString()))
+            recomputePersonCentroid(db, targetPersonId)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
+        }
+    }
+
+    private fun personIdsForFaces(db: SQLiteDatabase, faceIds: List<Long>): Set<Long> {
+        if (faceIds.isEmpty()) return emptySet()
+        val placeholders = faceIds.joinToString(",") { "?" }
+        return db.rawQuery(
+            "SELECT DISTINCT person_id FROM person_faces WHERE id IN ($placeholders)",
+            faceIds.map { it.toString() }.toTypedArray()
+        ).use { cursor ->
+            buildSet {
+                while (cursor.moveToNext()) add(cursor.getLong(0))
+            }
         }
     }
 
@@ -1188,7 +1583,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
 
     fun counts(): ArchiveCounts {
         val mediaCount = scalar("SELECT COUNT(*) FROM media")
-        val pendingAnalysis = scalar("SELECT COUNT(*) FROM media WHERE analyzed=0 OR faces_indexed=0")
+        val pendingAnalysis = scalar(
+            "SELECT COUNT(*) FROM media WHERE analyzed=0 OR faces_indexed=0 OR face_embedding_model<>$FACE_EMBEDDING_MODEL_VERSION OR label_model<>$VISUAL_LABEL_MODEL_VERSION"
+        )
         val pendingDirs = scalar("SELECT COUNT(*) FROM scan_dirs WHERE scanned=0")
         val pendingStore = scalar("SELECT COUNT(*) FROM scan_state WHERE done=0")
         return ArchiveCounts(mediaCount, pendingAnalysis, pendingDirs + pendingStore)
@@ -2827,6 +3224,83 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         }
     }
 
+    fun memoriesPendingCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM media WHERE memory_scanned=0",
+        null
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    fun nextMemoriesBatch(limit: Int): List<Pair<String, Long>> = readableDatabase.rawQuery(
+        "SELECT uri, date_taken FROM media WHERE memory_scanned=0 ORDER BY uri LIMIT ?",
+        arrayOf(limit.toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(cursor.getString(0) to cursor.getLong(1))
+        }
+    }
+
+    fun markMemoriesScanned(mediaUri: String, dateTaken: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (dateTaken > 0) {
+                val calendar = java.util.Calendar.getInstance()
+                calendar.timeInMillis = dateTaken
+                val year = calendar.get(java.util.Calendar.YEAR)
+                val mmdd = "%02d-%02d".format(
+                    java.util.Locale.ROOT,
+                    calendar.get(java.util.Calendar.MONTH) + 1,
+                    calendar.get(java.util.Calendar.DAY_OF_MONTH)
+                )
+                db.insertWithOnConflict(
+                    "memory_days",
+                    null,
+                    ContentValues().apply {
+                        put("media_uri", mediaUri)
+                        put("year", year)
+                        put("mmdd", mmdd)
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.update("media", ContentValues().apply { put("memory_scanned", 1) }, "uri=?", arrayOf(mediaUri))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun memoryYears(): List<MemoryYear> = readableDatabase.rawQuery(
+        """SELECT d.year, COUNT(*),
+            (SELECT m.uri FROM memory_days d2 JOIN media m ON m.uri=d2.media_uri
+             WHERE d2.year=d.year ORDER BY m.date_taken DESC LIMIT 1)
+            FROM memory_days d GROUP BY d.year ORDER BY d.year DESC""",
+        null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(
+                    MemoryYear(
+                        year = cursor.getInt(0),
+                        count = cursor.getInt(1),
+                        previewUri = if (cursor.isNull(2)) null else cursor.getString(2)
+                    )
+                )
+            }
+        }
+    }
+
+    fun memoryMediaPage(year: Int, offset: Int, limit: Int): MediaPage = readMediaPage(
+        """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
+            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
+            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
+            FROM memory_days d JOIN media m ON m.uri=d.media_uri
+            LEFT JOIN tags t ON t.media_uri=m.uri
+            WHERE d.year=? GROUP BY m.uri
+            ORDER BY m.date_taken ASC LIMIT ? OFFSET ?""",
+        arrayOf(year.toString(), (limit + 1).toString(), offset.coerceAtLeast(0).toString()),
+        limit
+    )
+
     fun sensitiveUris(): List<String> = readableDatabase.rawQuery(
         "SELECT uri FROM media WHERE sensitive=1 ORDER BY uri",
         null
@@ -3632,5 +4106,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     companion object {
         const val MEDIA_STORE_SOURCE = "media-store://device"
         private const val FACE_MATCH_IOU = 0.18f
+        private const val CANDIDATE_LIMIT = 12
+        private const val EXEMPLAR_LIMIT = 64
+        private const val GEOMETRY_DIMENSIONS = 6
     }
 }

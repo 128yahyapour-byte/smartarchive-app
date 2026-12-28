@@ -167,7 +167,7 @@ internal fun SlideshowDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            currentEntry?.name ?: "نمایش اسلایدی",
+                            sourceLabel(source),
                             color = MaterialTheme.colorScheme.onBackground,
                             fontSize = 22.sp,
                             fontWeight = FontWeight.SemiBold,
