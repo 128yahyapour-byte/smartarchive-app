@@ -596,6 +596,22 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         database.favoriteMediaPage(offset)
     }
 
+    suspend fun manualTags(mediaUri: String): List<String> = withContext(Dispatchers.IO) {
+        database.manualTagsForMedia(mediaUri)
+    }
+
+    fun addManualTag(mediaUri: String, label: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.addManualTag(mediaUri, label)
+        }
+    }
+
+    fun removeManualTag(mediaUri: String, label: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.removeManualTag(mediaUri, label)
+        }
+    }
+
     private val _arrangeState = MutableStateFlow(ArrangeUiState())
     val arrangeState: StateFlow<ArrangeUiState> = _arrangeState
 

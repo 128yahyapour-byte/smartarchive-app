@@ -605,7 +605,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         db.beginTransaction()
         try {
             persistFaceDetections(db, uri, faces)
-            db.delete("tags", "media_uri=?", arrayOf(uri))
+            // برچسب‌های دستی (اطمینان ۱-) از پاک‌سازی اسکن دوباره محفوظ می‌مانند.
+            db.delete("tags", "media_uri=? AND confidence>=0", arrayOf(uri))
             labels.forEach { (label, confidence) ->
                 db.insertWithOnConflict(
                     "tags",
@@ -2759,6 +2760,38 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         arrayOf((limit + 1).toString(), offset.coerceAtLeast(0).toString()),
         limit
     )
+
+    fun addManualTag(mediaUri: String, label: String) {
+        val trimmed = label.trim().take(40)
+        if (trimmed.isEmpty()) return
+        writableDatabase.insertWithOnConflict(
+            "tags",
+            null,
+            ContentValues().apply {
+                put("media_uri", mediaUri)
+                put("label", trimmed)
+                put("confidence", -1f)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun removeManualTag(mediaUri: String, label: String) {
+        writableDatabase.delete(
+            "tags",
+            "media_uri=? AND label=? AND confidence<0",
+            arrayOf(mediaUri, label)
+        )
+    }
+
+    fun manualTagsForMedia(mediaUri: String): List<String> = readableDatabase.rawQuery(
+        "SELECT label FROM tags WHERE media_uri=? AND confidence<0 ORDER BY label",
+        arrayOf(mediaUri)
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(cursor.getString(0))
+        }
+    }
 
     fun sensitiveUris(): List<String> = readableDatabase.rawQuery(
         "SELECT uri FROM media WHERE sensitive=1 ORDER BY uri",

@@ -238,6 +238,9 @@ fun ArchiveScreen(
     onToggleMediaSensitive: (String, Boolean) -> Unit,
     onToggleMediaFavorite: (String, Boolean) -> Unit,
     loadFavorites: suspend (Int) -> MediaPage,
+    loadManualTags: suspend (String) -> List<String>,
+    onAddManualTag: (String, String) -> Unit,
+    onRemoveManualTag: (String, String) -> Unit,
     arrangeState: ArrangeUiState,
     onBuildArrangePlan: (ArrangeRules) -> Unit,
     onDiscardArrangePlan: (Long) -> Unit,
@@ -782,6 +785,10 @@ fun ArchiveScreen(
     }
 
     selectedMedia?.let { entry ->
+        var manualTagRevision by remember(entry.uri) { mutableStateOf(0) }
+        val manualLabels by produceState<List<String>>(initialValue = emptyList(), entry.uri, manualTagRevision) {
+            value = loadManualTags(entry.uri)
+        }
         MediaDetailDialog(
             entry = entry,
             collections = state.collections,
@@ -798,6 +805,15 @@ fun ArchiveScreen(
             favorite = entry.uri in state.favoriteUris,
             onToggleFavorite = { favorite ->
                 onToggleMediaFavorite(entry.uri, favorite)
+            },
+            manualLabels = manualLabels,
+            onAddManualTag = { label ->
+                onAddManualTag(entry.uri, label)
+                manualTagRevision += 1
+            },
+            onRemoveManualTag = { label ->
+                onRemoveManualTag(entry.uri, label)
+                manualTagRevision += 1
             }
         )
     }
@@ -1091,10 +1107,13 @@ private fun MediaDetailDialog(
     initialPositionMs: Long,
     sensitive: Boolean,
     favorite: Boolean,
+    manualLabels: List<String>,
     onDismiss: () -> Unit,
     onAddToCollection: () -> Unit,
     onToggleSensitive: (Boolean) -> Unit,
-    onToggleFavorite: (Boolean) -> Unit
+    onToggleFavorite: (Boolean) -> Unit,
+    onAddManualTag: (String) -> Unit,
+    onRemoveManualTag: (String) -> Unit
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -1139,6 +1158,11 @@ private fun MediaDetailDialog(
                                 Text(entry.labels.joinToString("، "), color = Paper, fontSize = 15.sp)
                             }
                         }
+                        ManualTagsSection(
+                            labels = manualLabels,
+                            onAdd = onAddManualTag,
+                            onRemove = onRemoveManualTag
+                        )
                         Spacer(modifier = Modifier.weight(1f))
                         Button(onClick = onAddToCollection, enabled = collections.isNotEmpty()) {
                             Text(if (collections.isEmpty()) "اول مجموعه بساز" else "افزودن به مجموعه")
@@ -1171,8 +1195,64 @@ private fun MediaDetailDialog(
 }
 
 @Composable
-private fun DetailLine(label: String, value: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+private fun ManualTagsSection(
+    labels: List<String>,
+    onAdd: (String) -> Unit,
+    onRemove: (String) -> Unit
+) {
+    var newLabel by remember { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("برچسب‌های دستی", color = Gold, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+        if (labels.isEmpty()) {
+            Text("برچسب دستی‌ای ثبت نشده؛ یکی اضافه کن.", color = Muted, fontSize = 13.sp)
+        } else {
+            labels.forEach { label ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        label,
+                        color = Paper,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { onRemove(label) }) {
+                        Text("حذف", fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = newLabel,
+                onValueChange = { newLabel = it },
+                label = { Text("برچسب تازه") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = {
+                    onAdd(newLabel)
+                    newLabel = ""
+                },
+                enabled = newLabel.isNotBlank()
+            ) {
+                Text("افزودن")
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailLine(label: String, value: String) {    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, color = Muted, fontSize = 14.sp)
         Text(value, color = Paper, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
