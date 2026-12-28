@@ -87,6 +87,10 @@ import com.smartarchive.tv.data.ArrangeRules
 import com.smartarchive.tv.data.ArrangeUiState
 import com.smartarchive.tv.data.BackupSelectionPage
 import com.smartarchive.tv.data.BackupState
+import com.smartarchive.tv.data.CleanupFileStatusPage
+import com.smartarchive.tv.data.CleanupRunsPage
+import com.smartarchive.tv.data.CleanupFileStatusPage
+import com.smartarchive.tv.data.CleanupRunsPage
 import com.smartarchive.tv.data.BackupVerificationProgress
 import com.smartarchive.tv.data.DuplicateCleanupEligibility
 import com.smartarchive.tv.data.DuplicateCleanupState
@@ -236,7 +240,10 @@ fun ArchiveScreen(
     onConfirmArrange: (Long) -> Unit,
     onResumeArrange: (Long) -> Unit,
     onRefreshArrange: () -> Unit,
-    loadArrangeMoveErrors: suspend (Long, Int) -> ArrangeMoveErrorsPage
+    loadArrangeMoveErrors: suspend (Long, Int) -> ArrangeMoveErrorsPage,
+    loadCleanupRuns: suspend (Int) -> CleanupRunsPage,
+    loadCleanupRunFiles: suspend (Long, Int) -> CleanupFileStatusPage,
+    onOpenCleanupHistory: () -> Unit
 ) {
     var showCollections by remember { mutableStateOf(false) }
     var showPeople by remember { mutableStateOf(false) }
@@ -247,6 +254,7 @@ fun ArchiveScreen(
     var showPlaces by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showArrange by remember { mutableStateOf(false) }
+    var showCleanupHistory by remember { mutableStateOf(false) }
     var slideshowSource by remember { mutableStateOf<SlideshowSource?>(null) }
     var currentPerson by remember { mutableStateOf<PersonCluster?>(null) }
     var currentCollection by remember { mutableStateOf<ArchiveCollection?>(null) }
@@ -344,7 +352,7 @@ fun ArchiveScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && !showSettings && !showArrange, onClick = {
+                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && !showSettings && !showArrange && !showCleanupHistory, onClick = {
                     showCollections = false
                     showPeople = false
                     showSearch = false
@@ -354,6 +362,7 @@ fun ArchiveScreen(
                     showPlaces = false
                     showSettings = false
                     showArrange = false
+                    showCleanupHistory = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -367,6 +376,7 @@ fun ArchiveScreen(
                     showPlaces = false
                     showSettings = false
                     showArrange = false
+                    showCleanupHistory = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -380,6 +390,7 @@ fun ArchiveScreen(
                     showPlaces = false
                     showSettings = false
                     showArrange = false
+                    showCleanupHistory = false
                     currentCollection = null
                     currentPerson = null
                 })
@@ -393,6 +404,7 @@ fun ArchiveScreen(
                     showPlaces = false
                     showSettings = false
                     showArrange = false
+                    showCleanupHistory = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -406,6 +418,7 @@ fun ArchiveScreen(
                     showPlaces = false
                     showSettings = false
                     showArrange = false
+                    showCleanupHistory = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -419,6 +432,7 @@ fun ArchiveScreen(
                     showPlaces = false
                     showSettings = false
                     showArrange = false
+                    showCleanupHistory = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -432,6 +446,7 @@ fun ArchiveScreen(
                     showPlaces = false
                     showSettings = false
                     showArrange = false
+                    showCleanupHistory = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -445,6 +460,7 @@ fun ArchiveScreen(
                     showCollections = false
                     showSettings = false
                     showArrange = false
+                    showCleanupHistory = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -458,11 +474,27 @@ fun ArchiveScreen(
                     showPeople = false
                     showCollections = false
                     showArrange = false
+                    showCleanupHistory = false
                     currentPerson = null
                     currentCollection = null
                 })
                 SectionButton("چینش", selected = showArrange, onClick = {
                     showArrange = true
+                    showSettings = false
+                    showPlaces = false
+                    showBackup = false
+                    showSimilarMedia = false
+                    showVideoScenes = false
+                    showSearch = false
+                    showPeople = false
+                    showCollections = false
+                    showCleanupHistory = false
+                    currentPerson = null
+                    currentCollection = null
+                })
+                SectionButton("تاریخچهٔ پاک‌سازی", selected = showCleanupHistory, onClick = {
+                    showCleanupHistory = true
+                    showArrange = false
                     showSettings = false
                     showPlaces = false
                     showBackup = false
@@ -591,6 +623,11 @@ fun ArchiveScreen(
                     onResumeRun = onResumeArrange,
                     onRefresh = onRefreshArrange,
                     loadMoveErrors = loadArrangeMoveErrors
+                )
+                showCleanupHistory -> CleanupHistoryView(
+                    loadRuns = loadCleanupRuns,
+                    loadRunFiles = loadCleanupRunFiles,
+                    onOpened = onOpenCleanupHistory
                 )
                 state.media.isEmpty() -> EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
                 showCollections && currentCollection == null -> CollectionsView(

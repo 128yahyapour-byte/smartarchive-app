@@ -23,6 +23,36 @@ data class DuplicateCleanupResult(
     val errors: List<String>
 )
 
+data class CleanupRunRow(
+    val id: Long,
+    val startedMs: Long,
+    val finishedMs: Long,
+    val folderName: String,
+    val folderUri: String,
+    val totalFiles: Int,
+    val deletedCount: Int,
+    val failedCount: Int,
+    val freedBytes: Long,
+    val status: String
+)
+
+data class CleanupRunsPage(
+    val runs: List<CleanupRunRow>,
+    val hasMore: Boolean
+)
+
+data class CleanupFileStatusRow(
+    val fileName: String,
+    val sizeBytes: Long,
+    val status: String,
+    val error: String
+)
+
+data class CleanupFileStatusPage(
+    val rows: List<CleanupFileStatusRow>,
+    val hasMore: Boolean
+)
+
 data class DuplicateCleanupState(
     val phase: String = "idle",
     val done: Int = 0,

@@ -10,7 +10,7 @@ import java.util.Date
 import java.util.GregorianCalendar
 import java.util.Locale
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 10) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 12) {
     private data class ExistingFace(
         val id: Long,
         val left: Float,
@@ -119,6 +119,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         createPlaceTables(db)
         createSlideshowTables(db)
         createArrangeTables(db)
+        createCleanupHistoryTables(db)
         db.execSQL("PRAGMA foreign_keys=ON")
     }
 
@@ -136,6 +137,36 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         if (oldVersion < 9) createScreensaverTables(db)
         if (oldVersion < 10) createArrangeTables(db)
         if (oldVersion < 11) createArrangeTables(db)
+        if (oldVersion < 12) createCleanupHistoryTables(db)
+    }
+
+    private fun createCleanupHistoryTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS cleanup_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_ms INTEGER NOT NULL,
+                finished_ms INTEGER NOT NULL DEFAULT 0,
+                folder_name TEXT NOT NULL,
+                folder_uri TEXT NOT NULL,
+                total_files INTEGER NOT NULL DEFAULT 0,
+                deleted_count INTEGER NOT NULL DEFAULT 0,
+                failed_count INTEGER NOT NULL DEFAULT 0,
+                freed_bytes INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'running'
+            )""".trimIndent()
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS cleanup_run_files (
+                run_id INTEGER NOT NULL,
+                file_uri TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                error TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(run_id, file_uri)
+            )""".trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS cleanup_runs_time_idx ON cleanup_runs(id DESC)")
     }
 
     private fun createArrangeTables(db: SQLiteDatabase) {
@@ -2745,6 +2776,105 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
 
     private fun scalar(sql: String): Int = readableDatabase.rawQuery(sql, null).use {
         if (it.moveToFirst()) it.getInt(0) else 0
+    }
+
+    fun startCleanupRun(folderName: String, folderUri: String, totalFiles: Int): Long =
+        writableDatabase.insert(
+            "cleanup_runs",
+            null,
+            ContentValues().apply {
+                put("started_ms", System.currentTimeMillis())
+                put("folder_name", folderName)
+                put("folder_uri", folderUri)
+                put("total_files", totalFiles)
+                put("status", "running")
+            }
+        )
+
+    fun recordCleanupFileStatus(runId: Long, fileUri: String, fileName: String, sizeBytes: Long, status: String, error: String) {
+        writableDatabase.insertWithOnConflict(
+            "cleanup_run_files",
+            null,
+            ContentValues().apply {
+                put("run_id", runId)
+                put("file_uri", fileUri)
+                put("file_name", fileName)
+                put("size_bytes", sizeBytes)
+                put("status", status)
+                put("error", error.take(180))
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun finishCleanupRun(runId: Long, deletedCount: Int, failedCount: Int, freedBytes: Long, status: String) {
+        writableDatabase.update(
+            "cleanup_runs",
+            ContentValues().apply {
+                put("finished_ms", System.currentTimeMillis())
+                put("deleted_count", deletedCount)
+                put("failed_count", failedCount)
+                put("freed_bytes", freedBytes)
+                put("status", status)
+            },
+            "id=?",
+            arrayOf(runId.toString())
+        )
+    }
+
+    fun cleanupRuns(offset: Int, limit: Int): CleanupRunsPage {
+        val safeLimit = limit.coerceAtLeast(1)
+        val rows = readableDatabase.rawQuery(
+            """SELECT id, started_ms, finished_ms, folder_name, folder_uri, total_files,
+                deleted_count, failed_count, freed_bytes, status
+                FROM cleanup_runs ORDER BY id DESC LIMIT ? OFFSET ?""",
+            arrayOf((safeLimit + 1).toString(), offset.coerceAtLeast(0).toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(
+                        CleanupRunRow(
+                            id = cursor.getLong(0),
+                            startedMs = cursor.getLong(1),
+                            finishedMs = cursor.getLong(2),
+                            folderName = cursor.getString(3),
+                            folderUri = cursor.getString(4),
+                            totalFiles = cursor.getInt(5),
+                            deletedCount = cursor.getInt(6),
+                            failedCount = cursor.getInt(7),
+                            freedBytes = cursor.getLong(8),
+                            status = cursor.getString(9)
+                        )
+                    )
+                }
+            }
+        }
+        return CleanupRunsPage(rows.take(safeLimit), rows.size > safeLimit)
+    }
+
+    fun cleanupRunFilePage(runId: Long, offset: Int, limit: Int): CleanupFileStatusPage {
+        val safeLimit = limit.coerceAtLeast(1)
+        val rows = readableDatabase.rawQuery(
+            """SELECT file_name, size_bytes, status, error FROM cleanup_run_files
+                WHERE run_id=?
+                ORDER BY CASE status WHEN 'failed' THEN 0 ELSE 1 END, file_name
+                LIMIT ? OFFSET ?""",
+            arrayOf(runId.toString(), (safeLimit + 1).toString(), offset.coerceAtLeast(0).toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(
+                        CleanupFileStatusRow(
+                            fileName = cursor.getString(0),
+                            sizeBytes = cursor.getLong(1),
+                            status = cursor.getString(2),
+                            error = cursor.getString(3)
+                        )
+                    )
+                }
+            }
+        }
+        return CleanupFileStatusPage(rows.take(safeLimit), rows.size > safeLimit)
     }
 
     fun arrangeCandidateCount(scopeSource: String?): Int {

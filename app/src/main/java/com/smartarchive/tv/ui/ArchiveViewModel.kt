@@ -17,6 +17,8 @@ import com.smartarchive.tv.data.ArrangeRules
 import com.smartarchive.tv.data.ArrangeUiState
 import com.smartarchive.tv.data.BackupSelectionPage
 import com.smartarchive.tv.data.BackupState
+import com.smartarchive.tv.data.CleanupFileStatusPage
+import com.smartarchive.tv.data.CleanupRunsPage
 import com.smartarchive.tv.data.BackupVerificationProgress
 import com.smartarchive.tv.data.DuplicateCleanupEligibility
 import com.smartarchive.tv.data.DuplicateCleanupState
@@ -361,21 +363,41 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                     plan = plan
                 )
             )
+            val runId = database.startCleanupRun(plan.backupFolderName, plan.backupFolderUri, plan.files.size)
+            var deletedCount = 0
+            var failedCount = 0
+            var freedBytes = 0L
             try {
                 val result = DuplicateCleanup.deleteAfterConfirmation(
                     getApplication(),
                     database,
-                    plan
-                ) { done, total, currentFile ->
-                    val current = _state.value
-                    _state.value = current.copy(
-                        duplicateCleanup = current.duplicateCleanup.copy(
-                            done = done,
-                            total = total,
-                            currentFile = currentFile
+                    plan,
+                    { done, total, currentFile ->
+                        val current = _state.value
+                        _state.value = current.copy(
+                            duplicateCleanup = current.duplicateCleanup.copy(
+                                done = done,
+                                total = total,
+                                currentFile = currentFile
+                            )
                         )
-                    )
+                    }
+                ) { file, status, error ->
+                    if (status == "deleted") {
+                        deletedCount++
+                        freedBytes += file.sizeBytes
+                    } else {
+                        failedCount++
+                    }
+                    database.recordCleanupFileStatus(runId, file.mediaUri, file.name, file.sizeBytes, status, error)
                 }
+                database.finishCleanupRun(
+                    runId,
+                    result.deletedCount,
+                    result.failedCount,
+                    result.freedBytes,
+                    "done"
+                )
                 val counts = database.counts()
                 val similarityProgress = database.similarityProgress()
                 _state.value = _state.value.copy(
@@ -393,6 +415,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                database.finishCleanupRun(runId, deletedCount, failedCount, freedBytes, "failed")
                 _state.value = _state.value.copy(
                     duplicateCleanup = DuplicateCleanupState(
                         phase = "failed",
@@ -407,6 +430,14 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissDuplicateCleanup() {
         _state.value = _state.value.copy(duplicateCleanup = DuplicateCleanupState())
+    }
+
+    suspend fun cleanupRuns(offset: Int): CleanupRunsPage = withContext(Dispatchers.IO) {
+        database.cleanupRuns(offset, 20)
+    }
+
+    suspend fun cleanupRunFiles(runId: Long, offset: Int): CleanupFileStatusPage = withContext(Dispatchers.IO) {
+        database.cleanupRunFilePage(runId, offset, 60)
     }
 
     suspend fun slideshowPage(

@@ -213,7 +213,10 @@ class MainActivity : ComponentActivity() {
                     onConfirmArrange = viewModel::confirmArrangePlan,
                     onResumeArrange = viewModel::resumeArrangePlan,
                     onRefreshArrange = viewModel::refreshArrangePlans,
-                    loadArrangeMoveErrors = viewModel::arrangeMoveErrors
+                    loadArrangeMoveErrors = viewModel::arrangeMoveErrors,
+                    loadCleanupRuns = viewModel::cleanupRuns,
+                    loadCleanupRunFiles = viewModel::cleanupRunFiles,
+                    onOpenCleanupHistory = { }
                 )
             }
         }

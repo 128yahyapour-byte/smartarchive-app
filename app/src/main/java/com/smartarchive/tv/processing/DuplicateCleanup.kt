@@ -119,7 +119,8 @@ object DuplicateCleanup {
         context: Context,
         database: ArchiveDatabase,
         plan: DuplicateCleanupPlan,
-        onProgress: (Int, Int, String) -> Unit
+        onProgress: (Int, Int, String) -> Unit,
+        onFileStatus: ((file: DuplicateCleanupFile, status: String, error: String) -> Unit)? = null
     ): DuplicateCleanupResult {
         if (plan.files.isEmpty()) throw IOException("نسخهٔ پشتیبان حاوی فایلی نیست")
         val resolver = context.contentResolver
@@ -144,11 +145,13 @@ object DuplicateCleanup {
                 database.removeMediaEntry(file.mediaUri)
                 deletedCount++
                 freedBytes += file.sizeBytes
+                onFileStatus?.invoke(file, "deleted", "")
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 failedCount++
                 errors.add("${file.name}: ${error.message ?: "حذف انجام نشد"}")
+                onFileStatus?.invoke(file, "failed", error.message ?: "حذف انجام نشد")
             } finally {
                 onProgress(index + 1, plan.files.size, file.name)
             }
