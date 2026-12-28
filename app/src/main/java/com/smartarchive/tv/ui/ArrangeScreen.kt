@@ -43,10 +43,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.smartarchive.tv.data.ArrangeMoveErrorsPage
 import com.smartarchive.tv.data.ArrangePlanRow
 import com.smartarchive.tv.data.ArrangePreviewPage
 import com.smartarchive.tv.data.ArrangeRules
 import com.smartarchive.tv.data.ArrangeUiState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -67,7 +69,11 @@ fun ArrangeView(
     onBuild: (ArrangeRules) -> Unit,
     onDiscard: (Long) -> Unit,
     loadPreview: suspend (Long, Int) -> ArrangePreviewPage,
-    onOpened: () -> Unit
+    onOpened: () -> Unit,
+    onConfirm: (Long) -> Unit,
+    onResumeRun: (Long) -> Unit,
+    onRefresh: () -> Unit,
+    loadMoveErrors: suspend (Long, Int) -> ArrangeMoveErrorsPage
 ) {
     var scopeSource by remember { mutableStateOf<String?>(null) }
     var scopeLabel by remember { mutableStateOf("همهٔ منابع درختی") }
@@ -77,10 +83,17 @@ fun ArrangeView(
     var selectedPlan by remember { mutableStateOf<ArrangePlanRow?>(null) }
     var preview by remember { mutableStateOf<ArrangePreviewPage?>(null) }
     var previewLoading by remember { mutableStateOf(false) }
+    var confirmPlanId by remember { mutableStateOf<Long?>(null) }
+    var reportPlan by remember { mutableStateOf<ArrangePlanRow?>(null) }
+    var moveErrors by remember { mutableStateOf<ArrangeMoveErrorsPage?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         onOpened()
+        while (true) {
+            delay(2_000)
+            onRefresh()
+        }
     }
     LaunchedEffect(state.revision) {
         val plans = state.plans
@@ -88,6 +101,9 @@ fun ArrangeView(
         if (current != null) {
             val still = plans.firstOrNull { it.id == current.id }
             if (still == null || still.status != "preview") selectedPlan = null
+        }
+        reportPlan?.let { watching ->
+            plans.firstOrNull { it.id == watching.id }?.let { reportPlan = it }
         }
     }
     LaunchedEffect(selectedPlan?.id, state.revision) {
@@ -101,6 +117,13 @@ fun ArrangeView(
         } finally {
             previewLoading = false
         }
+    }
+    LaunchedEffect(reportPlan?.id, reportPlan?.movedCount, reportPlan?.failedCount) {
+        val plan = reportPlan ?: run {
+            moveErrors = null
+            return@LaunchedEffect
+        }
+        moveErrors = loadMoveErrors(plan.id, 0)
     }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -186,6 +209,75 @@ fun ArrangeView(
         }
 
         when {
+            reportPlan != null -> {
+                val plan = reportPlan!!
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(onClick = { reportPlan = null }) { Text("بازگشت") }
+                        Text(
+                            "گزارش جابه‌جایی ${formatPlanTime(plan.createdMs)}",
+                            color = Paper,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Surface(color = Panel, shape = RoundedCornerShape(12.dp)) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val failedPart = if (plan.failedCount > 0) " · ${plan.failedCount} ناموفق" else ""
+                            Text(
+                                "جابه‌جاشده: ${plan.movedCount} از ${plan.fileCount}$failedPart · " +
+                                    "${plan.foldersCreated} پوشهٔ ساخته‌شده",
+                                color = if (plan.failedCount > 0) Gold else Mint,
+                                fontSize = 16.sp
+                            )
+                            if (plan.status == "confirmed") {
+                                Text(
+                                    "اجرای جابه‌جایی در پس‌زمینه ادامه دارد و از قطع برق یا بسته‌شدن برنامه ادامه می‌یابد.",
+                                    color = Muted,
+                                    fontSize = 14.sp
+                                )
+                                if (plan.error.isNotBlank()) {
+                                    Text(plan.error, color = Gold, fontSize = 14.sp)
+                                }
+                            }
+                        }
+                    }
+                    if (plan.failedCount > 0) {
+                        Text("فایل‌های ناموفق:", color = Gold, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        val errors = moveErrors
+                        if (errors == null) {
+                            Text("در حال بارگذاری خطاها…", color = Muted, fontSize = 14.sp)
+                        } else if (errors.rows.isEmpty()) {
+                            Text("خطایی ثبت نشده است", color = Muted, fontSize = 14.sp)
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(bottom = 16.dp)
+                            ) {
+                                items(errors.rows, key = { it.mediaName + it.error }) { row ->
+                                    Surface(color = Panel, shape = RoundedCornerShape(10.dp)) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(row.mediaName, color = Paper, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(row.error, color = Gold, fontSize = 13.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             selectedPlan != null && preview != null -> {
                 val page = preview!!
                 Row(
@@ -312,7 +404,36 @@ fun ArrangeView(
                                     when (plan.status) {
                                         "preview" -> {
                                             OutlinedButton(onClick = { selectedPlan = plan }) { Text("دیدن پیش‌نمایش") }
+                                            OutlinedButton(onClick = { confirmPlanId = plan.id }) {
+                                                Text("تأیید و شروع جابه‌جایی")
+                                            }
                                             TextButton(onClick = { onDiscard(plan.id) }) { Text("کنار گذاشتن") }
+                                        }
+                                        "confirmed" -> {
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    "جابه‌جاشده: ${plan.movedCount} از ${plan.fileCount}" +
+                                                        if (plan.failedCount > 0) " · ناموفق: ${plan.failedCount}" else "",
+                                                    color = Mint,
+                                                    fontSize = 14.sp
+                                                )
+                                                if (plan.error.isNotBlank()) {
+                                                    Text(plan.error, color = Gold, fontSize = 13.sp)
+                                                }
+                                            }
+                                            OutlinedButton(onClick = { reportPlan = plan }) { Text("دیدن وضعیت") }
+                                            if (plan.error.isNotBlank()) {
+                                                OutlinedButton(onClick = { onResumeRun(plan.id) }) { Text("ادامهٔ اجرا") }
+                                            }
+                                        }
+                                        "done" -> {
+                                            val failedPart = if (plan.failedCount > 0) " · ${plan.failedCount} ناموفق" else ""
+                                            Text(
+                                                "گزارش: ${plan.movedCount} جابه‌جا$failedPart · ${plan.foldersCreated} پوشهٔ ساخته‌شده",
+                                                color = Mint,
+                                                fontSize = 14.sp
+                                            )
+                                            OutlinedButton(onClick = { reportPlan = plan }) { Text("دیدن گزارش") }
                                         }
                                         else -> Text(
                                             if (plan.status == "building") "در حال ساخت… (ناتمام)" else plan.status,
@@ -352,6 +473,30 @@ fun ArrangeView(
                 }
             },
             confirmButton = { TextButton(onClick = { showScopePicker = false }) { Text("بستن") } },
+            containerColor = Panel,
+            titleContentColor = Paper,
+            textContentColor = Paper
+        )
+    }
+
+    confirmPlanId?.let { planId ->
+        AlertDialog(
+            onDismissRequest = { confirmPlanId = null },
+            title = { Text("شروع جابه‌جایی فایل‌ها؟") },
+            text = {
+                Text(
+                    "با تأیید، فایل‌های اصلی روی درایو مطابق پیش‌نمایش به پوشه‌های جدید جابه‌جا می‌شوند. اجرا در پس‌زمینه و دسته‌ای است و در صورت بسته‌شدن برنامه ادامه می‌یابد. برای هر خطا گزارش جداگانه ثبت می‌شود.",
+                    color = Paper,
+                    fontSize = 15.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onConfirm(planId)
+                    confirmPlanId = null
+                }) { Text("تأیید و شروع") }
+            },
+            dismissButton = { TextButton(onClick = { confirmPlanId = null }) { Text("لغو") } },
             containerColor = Panel,
             titleContentColor = Paper,
             textContentColor = Paper

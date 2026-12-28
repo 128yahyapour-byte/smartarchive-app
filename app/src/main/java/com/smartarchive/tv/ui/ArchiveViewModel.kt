@@ -11,11 +11,13 @@ import com.smartarchive.tv.data.ArchiveCollection
 import com.smartarchive.tv.data.ArchiveCounts
 import com.smartarchive.tv.data.ArchiveDatabase
 import com.smartarchive.tv.data.ArrangeFolder
+import com.smartarchive.tv.data.ArrangeMoveErrorsPage
 import com.smartarchive.tv.data.ArrangePreviewPage
 import com.smartarchive.tv.data.ArrangeRules
 import com.smartarchive.tv.data.ArrangeUiState
 import com.smartarchive.tv.data.BackupSelectionPage
 import com.smartarchive.tv.data.BackupState
+import com.smartarchive.tv.data.BackupVerificationProgress
 import com.smartarchive.tv.data.DuplicateCleanupEligibility
 import com.smartarchive.tv.data.DuplicateCleanupState
 import com.smartarchive.tv.data.MediaEntry
@@ -41,6 +43,7 @@ import com.smartarchive.tv.data.VideoSceneProgress
 import com.smartarchive.tv.data.VideoSceneVideosPage
 import com.smartarchive.tv.processing.ArchiveScheduler
 import com.smartarchive.tv.processing.ArrangePlanner
+import com.smartarchive.tv.processing.ArrangeScheduler
 import com.smartarchive.tv.processing.BackupRestore
 import com.smartarchive.tv.processing.BackupScheduler
 import com.smartarchive.tv.processing.DuplicateCleanup
@@ -72,6 +75,7 @@ data class ArchiveUiState(
     val restoreManifest: RestoreManifest? = null,
     val restoreProgress: RestoreProgress? = null,
     val restoreMessage: String = "",
+    val backupVerification: BackupVerificationProgress? = null,
     val placeProgress: PlaceProgress = PlaceProgress(),
     val screensaverEnabled: Boolean = false,
     val screensaverCollectionId: Long? = null,
@@ -232,6 +236,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             if (database.hasSources()) ArchiveScheduler.schedule(getApplication())
             if (database.backupState().isActive) BackupScheduler.schedule(getApplication())
             if (database.pendingPlacesWork()) PlacesScheduler.schedule(getApplication())
+            if (database.arrangeConfirmedPlan() != null) ArrangeScheduler.schedule(getApplication())
             refresh(resetMedia = true)
         }
     }
@@ -591,6 +596,27 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         database.arrangePreviewPage(planId, offset, ARRANGE_PREVIEW_PAGE)
     }
 
+    fun confirmArrangePlan(planId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.confirmArrangePlan(planId)
+            database.clearArrangePlanError(planId)
+            refreshArrangePlans()
+            ArrangeScheduler.schedule(getApplication())
+        }
+    }
+
+    fun resumeArrangePlan(planId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.clearArrangePlanError(planId)
+            refreshArrangePlans()
+            ArrangeScheduler.schedule(getApplication())
+        }
+    }
+
+    suspend fun arrangeMoveErrors(planId: Long, offset: Int): ArrangeMoveErrorsPage = withContext(Dispatchers.IO) {
+        database.arrangeMoveErrors(planId, offset, 40)
+    }
+
     fun setBackupDestination(treeUri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             database.setBackupDestination(treeUri.toString())
@@ -639,13 +665,36 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 _state.value = _state.value.copy(
                     restoreManifest = manifest,
                     restoreProgress = null,
-                    restoreMessage = if (manifest.items.isEmpty()) "در این پشتیبان فایلی برای بازیابی نیست" else ""
+                    restoreMessage = if (manifest.items.isEmpty()) "در این پشتیبان فایلی برای بازیابی نیست" else "",
+                    backupVerification = null
                 )
             } catch (error: Exception) {
                 _state.value = _state.value.copy(
                     restoreManifest = null,
                     restoreProgress = null,
-                    restoreMessage = error.message ?: "خواندن نسخهٔ پشتیبان انجام نشد"
+                    restoreMessage = error.message ?: "خواندن نسخهٔ پشتیبان انجام نشد",
+                    backupVerification = null
+                )
+            }
+        }
+    }
+
+    fun verifyBackup(backupTreeUri: String) {
+        if (_state.value.backupVerification?.isRunning == true) return
+        _state.value = _state.value.copy(
+            backupVerification = BackupVerificationProgress(isRunning = true)
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                BackupRestore.verifyBackup(getApplication(), Uri.parse(backupTreeUri)) { progress ->
+                    _state.value = _state.value.copy(backupVerification = progress)
+                }
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    backupVerification = BackupVerificationProgress(
+                        isRunning = false,
+                        error = error.message ?: "بررسی سلامت نسخهٔ پشتیبان انجام نشد"
+                    )
                 )
             }
         }

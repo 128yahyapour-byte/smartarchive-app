@@ -359,7 +359,7 @@ class BackupWorker(
             }
             emit(",")
             emitSection(database, emit, "thumbnails", "thumb") { item ->
-                """{"uri":${jsonString(item.mediaUri)},"path":${jsonString(item.path)},"sha256":${jsonString(item.sha256)}}"""
+                """{"uri":${jsonString(item.mediaUri)},"path":${jsonString(item.path)},"size_bytes":${item.sizeBytes},"sha256":${jsonString(item.sha256)}}"""
             }
             emit(",")
             emitSection(database, emit, "catalog", "catalog") { item ->

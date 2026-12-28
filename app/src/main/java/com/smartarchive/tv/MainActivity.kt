@@ -179,6 +179,7 @@ class MainActivity : ComponentActivity() {
                     restoreManifest = state.restoreManifest,
                     restoreProgress = state.restoreProgress,
                     restoreMessage = state.restoreMessage,
+                    backupVerification = state.backupVerification,
                     onPickBackupDestination = { backupDestLauncher.launch(null) },
                     onStartBackup = viewModel::startBackup,
                     onCancelBackup = viewModel::cancelBackup,
@@ -191,6 +192,7 @@ class MainActivity : ComponentActivity() {
                         restoreDestLauncher.launch(null)
                     },
                     onRestore = viewModel::restoreFiles,
+                    onVerifyBackup = viewModel::verifyBackup,
                     onRefreshBackup = viewModel::refreshBackupState,
                     placeProgress = state.placeProgress,
                     loadPlaces = viewModel::placesPage,
@@ -207,7 +209,11 @@ class MainActivity : ComponentActivity() {
                     onBuildArrangePlan = viewModel::buildArrangePlan,
                     onDiscardArrangePlan = viewModel::discardArrangePlan,
                     onOpenArrange = viewModel::refreshArrangePlans,
-                    loadArrangePreview = viewModel::arrangePreview
+                    loadArrangePreview = viewModel::arrangePreview,
+                    onConfirmArrange = viewModel::confirmArrangePlan,
+                    onResumeArrange = viewModel::resumeArrangePlan,
+                    onRefreshArrange = viewModel::refreshArrangePlans,
+                    loadArrangeMoveErrors = viewModel::arrangeMoveErrors
                 )
             }
         }

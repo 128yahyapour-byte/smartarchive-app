@@ -81,11 +81,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.smartarchive.tv.data.ArchiveCollection
 import com.smartarchive.tv.data.ArchiveCounts
+import com.smartarchive.tv.data.ArrangeMoveErrorsPage
 import com.smartarchive.tv.data.ArrangePreviewPage
 import com.smartarchive.tv.data.ArrangeRules
 import com.smartarchive.tv.data.ArrangeUiState
 import com.smartarchive.tv.data.BackupSelectionPage
 import com.smartarchive.tv.data.BackupState
+import com.smartarchive.tv.data.BackupVerificationProgress
 import com.smartarchive.tv.data.DuplicateCleanupEligibility
 import com.smartarchive.tv.data.DuplicateCleanupState
 import com.smartarchive.tv.data.MediaEntry
@@ -203,6 +205,7 @@ fun ArchiveScreen(
     restoreManifest: RestoreManifest?,
     restoreProgress: RestoreProgress?,
     restoreMessage: String,
+    backupVerification: BackupVerificationProgress?,
     onPickBackupDestination: () -> Unit,
     onStartBackup: () -> Unit,
     onCancelBackup: () -> Unit,
@@ -212,6 +215,7 @@ fun ArchiveScreen(
     onPickRestoreSource: () -> Unit,
     onPickRestoreDestination: ((Uri) -> Unit) -> Unit,
     onRestore: (String, Uri, List<RestoreItem>) -> Unit,
+    onVerifyBackup: (String) -> Unit,
     onRefreshBackup: () -> Unit,
     placeProgress: PlaceProgress,
     loadPlaces: suspend (Int) -> PlacesPage,
@@ -228,7 +232,11 @@ fun ArchiveScreen(
     onBuildArrangePlan: (ArrangeRules) -> Unit,
     onDiscardArrangePlan: (Long) -> Unit,
     onOpenArrange: () -> Unit,
-    loadArrangePreview: suspend (Long, Int) -> ArrangePreviewPage
+    loadArrangePreview: suspend (Long, Int) -> ArrangePreviewPage,
+    onConfirmArrange: (Long) -> Unit,
+    onResumeArrange: (Long) -> Unit,
+    onRefreshArrange: () -> Unit,
+    loadArrangeMoveErrors: suspend (Long, Int) -> ArrangeMoveErrorsPage
 ) {
     var showCollections by remember { mutableStateOf(false) }
     var showPeople by remember { mutableStateOf(false) }
@@ -541,6 +549,7 @@ fun ArchiveScreen(
                     restoreManifest = restoreManifest,
                     restoreProgress = restoreProgress,
                     restoreMessage = restoreMessage,
+                    backupVerification = backupVerification,
                     onPickDestination = onPickBackupDestination,
                     onStart = onStartBackup,
                     onCancel = onCancelBackup,
@@ -550,6 +559,7 @@ fun ArchiveScreen(
                     onPickRestoreSource = onPickRestoreSource,
                     onPickRestoreDestination = onPickRestoreDestination,
                     onRestore = onRestore,
+                    onVerifyBackup = onVerifyBackup,
                     onRefresh = onRefreshBackup
                 )
                 showPlaces -> PlacesView(
@@ -576,7 +586,11 @@ fun ArchiveScreen(
                     onBuild = onBuildArrangePlan,
                     onDiscard = onDiscardArrangePlan,
                     loadPreview = loadArrangePreview,
-                    onOpened = onOpenArrange
+                    onOpened = onOpenArrange,
+                    onConfirm = onConfirmArrange,
+                    onResumeRun = onResumeArrange,
+                    onRefresh = onRefreshArrange,
+                    loadMoveErrors = loadArrangeMoveErrors
                 )
                 state.media.isEmpty() -> EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
                 showCollections && currentCollection == null -> CollectionsView(

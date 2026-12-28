@@ -24,14 +24,35 @@ data class ArrangePlanRow(
     val status: String,
     val scopeLabel: String,
     val fileCount: Int,
-    val folderCount: Int
+    val folderCount: Int,
+    val movedCount: Int = 0,
+    val failedCount: Int = 0,
+    val foldersCreated: Int = 0,
+    val error: String = ""
 )
 
 data class ArrangeItemRow(
     val mediaUri: String,
+    val sourceTree: String,
     val originDir: String,
     val folderPosition: Int,
     val targetFolder: String
+)
+
+data class ArrangeMoveItem(
+    val mediaUri: String,
+    val sourceTree: String,
+    val targetFolder: String
+)
+
+data class ArrangeMoveErrorRow(
+    val mediaName: String,
+    val error: String
+)
+
+data class ArrangeMoveErrorsPage(
+    val rows: List<ArrangeMoveErrorRow>,
+    val hasMore: Boolean
 )
 
 data class ArrangeFolder(

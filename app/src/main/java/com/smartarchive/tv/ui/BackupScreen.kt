@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smartarchive.tv.data.BackupSelectionPage
 import com.smartarchive.tv.data.BackupState
+import com.smartarchive.tv.data.BackupVerificationProgress
 import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.RestoreItem
 import com.smartarchive.tv.data.RestoreManifest
@@ -88,6 +89,7 @@ fun BackupView(
     restoreManifest: RestoreManifest?,
     restoreProgress: RestoreProgress?,
     restoreMessage: String,
+    backupVerification: BackupVerificationProgress?,
     onPickDestination: () -> Unit,
     onStart: () -> Unit,
     onCancel: () -> Unit,
@@ -97,6 +99,7 @@ fun BackupView(
     onPickRestoreSource: () -> Unit,
     onPickRestoreDestination: ((Uri) -> Unit) -> Unit,
     onRestore: (String, Uri, List<RestoreItem>) -> Unit,
+    onVerifyBackup: (String) -> Unit,
     onRefresh: () -> Unit
 ) {
     var entries by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
@@ -193,7 +196,7 @@ fun BackupView(
         Text("انتخاب رسانه برای پشتیبان‌گیری (برای انتخاب، روی هر کادر بروید):", color = Gold, fontSize = 16.sp)
 
         if (entries.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text("رسانه‌ای در آرشیو نیست", color = Muted, fontSize = 20.sp)
             }
         } else {
@@ -213,7 +216,7 @@ fun BackupView(
                 contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.weight(1f).fillMaxWidth()
             ) {
                 items(entries, key = { it.uri }) { entry ->
                     BackupSelectionCard(
@@ -247,7 +250,9 @@ fun BackupView(
             restoreManifest = restoreManifest,
             restoreProgress = restoreProgress,
             restoreMessage = restoreMessage,
+            verification = backupVerification,
             onPickSource = onPickRestoreSource,
+            onVerify = { restoreManifest?.let { onVerifyBackup(it.dirUri) } },
             showItems = showRestoreItems,
             setShowItems = { showRestoreItems = it }
         )
@@ -415,7 +420,9 @@ private fun RestoreSection(
     restoreManifest: RestoreManifest?,
     restoreProgress: RestoreProgress?,
     restoreMessage: String,
+    verification: BackupVerificationProgress?,
     onPickSource: () -> Unit,
+    onVerify: () -> Unit,
     showItems: Boolean,
     setShowItems: (Boolean) -> Unit
 ) {
@@ -433,7 +440,8 @@ private fun RestoreSection(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(
                     onClick = onPickSource,
-                    enabled = restoreProgress == null || restoreProgress.done >= restoreProgress.total
+                    enabled = (restoreProgress == null || restoreProgress.done >= restoreProgress.total) &&
+                        verification?.isRunning != true
                 ) {
                     Text(if (restoreManifest == null) "انتخاب پوشهٔ پشتیبان" else "پوشهٔ دیگری…")
                 }
@@ -441,7 +449,13 @@ private fun RestoreSection(
                     Button(onClick = { setShowItems(true) }, enabled = restoreManifest.items.isNotEmpty()) {
                         Text("انتخاب فایل برای بازیابی")
                     }
-                    Text("${restoreManifest.items.size} فایل در این پشتیبان", color = Mint, fontSize = 15.sp)
+                    OutlinedButton(
+                        onClick = onVerify,
+                        enabled = verification?.isRunning != true
+                    ) {
+                        Text(if (verification?.isRunning == true) "در حال بررسی…" else "بررسی دوبارهٔ سلامت")
+                    }
+                    Text("${restoreManifest.items.size} فایل برای بازیابی", color = Mint, fontSize = 15.sp)
                 }
             }
             restoreProgress?.let { progress ->
@@ -460,6 +474,53 @@ private fun RestoreSection(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+            verification?.let { result ->
+                if (result.isRunning || result.total > 0) {
+                    val fraction = if (result.total > 0) {
+                        (result.checked.toFloat() / result.total).coerceIn(0f, 1f)
+                    } else 0f
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth().height(5.dp),
+                        color = Gold,
+                        trackColor = Raised
+                    )
+                }
+                when {
+                    result.error.isNotBlank() -> Text(result.error, color = Gold, fontSize = 14.sp)
+                    result.total == 0 && !result.isRunning ->
+                        Text("در manifest فایلی برای بررسی وجود ندارد", color = Muted, fontSize = 14.sp)
+                    else -> Text(
+                        "بررسی ${result.checked} از ${result.total} · ${result.healthy} سالم · ${result.corrupted} خراب",
+                        color = if (result.corrupted > 0) Gold else Mint,
+                        fontSize = 14.sp
+                    )
+                }
+                if (result.isRunning && result.currentPath.isNotBlank()) {
+                    Text(
+                        "فایل کنونی: ${result.currentPath}",
+                        color = Muted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (result.issues.isNotEmpty()) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 132.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(result.issues.size, key = { index -> "$index:${result.issues[index].path}" }) { index ->
+                            val issue = result.issues[index]
+                            Text(
+                                "${issue.path}: ${issue.reason}",
+                                color = Gold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
                 }
             }
             if (restoreMessage.isNotBlank()) {

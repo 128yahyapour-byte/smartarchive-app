@@ -135,6 +135,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         if (oldVersion < 8) createSlideshowTables(db)
         if (oldVersion < 9) createScreensaverTables(db)
         if (oldVersion < 10) createArrangeTables(db)
+        if (oldVersion < 11) createArrangeTables(db)
     }
 
     private fun createArrangeTables(db: SQLiteDatabase) {
@@ -148,21 +149,31 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 suffix_place INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'building',
                 file_count INTEGER NOT NULL DEFAULT 0,
-                folder_count INTEGER NOT NULL DEFAULT 0
+                folder_count INTEGER NOT NULL DEFAULT 0,
+                moved_count INTEGER NOT NULL DEFAULT 0,
+                failed_count INTEGER NOT NULL DEFAULT 0,
+                folders_created INTEGER NOT NULL DEFAULT 0,
+                error TEXT NOT NULL DEFAULT ''
             )""".trimIndent()
         )
         db.execSQL(
             """CREATE TABLE IF NOT EXISTS arrange_plan_items (
                 plan_id INTEGER NOT NULL,
                 media_uri TEXT NOT NULL,
+                source_tree TEXT NOT NULL DEFAULT '',
                 origin_dir TEXT NOT NULL DEFAULT '',
                 folder_position INTEGER NOT NULL DEFAULT 1,
                 target_folder TEXT NOT NULL,
+                moved INTEGER NOT NULL DEFAULT 0,
+                move_error TEXT NOT NULL DEFAULT '',
+                new_uri TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY(plan_id, media_uri)
             )""".trimIndent()
         )
+        addArrangeMoveColumns(db)
         db.execSQL("CREATE INDEX IF NOT EXISTS arrange_items_plan_idx ON arrange_plan_items(plan_id, folder_position)")
         db.execSQL("CREATE INDEX IF NOT EXISTS arrange_items_group_idx ON arrange_plan_items(plan_id, origin_dir, target_folder)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS arrange_items_moved_idx ON arrange_plan_items(plan_id, moved)")
         db.execSQL(
             """CREATE TABLE IF NOT EXISTS arrange_folders (
                 plan_id INTEGER NOT NULL,
@@ -172,6 +183,47 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 PRIMARY KEY(plan_id, position)
             )""".trimIndent()
         )
+    }
+
+    private fun addArrangeMoveColumns(db: SQLiteDatabase) {
+        val planColumns = mutableListOf<String>()
+        db.rawQuery("PRAGMA table_info(arrange_plans)", null).use { rows ->
+            val nameColumn = rows.getColumnIndex("name")
+            while (rows.moveToNext()) planColumns.add(rows.getString(nameColumn))
+        }
+        if (planColumns.isNotEmpty()) {
+            if (!planColumns.contains("moved_count")) {
+                db.execSQL("ALTER TABLE arrange_plans ADD COLUMN moved_count INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!planColumns.contains("failed_count")) {
+                db.execSQL("ALTER TABLE arrange_plans ADD COLUMN failed_count INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!planColumns.contains("folders_created")) {
+                db.execSQL("ALTER TABLE arrange_plans ADD COLUMN folders_created INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!planColumns.contains("error")) {
+                db.execSQL("ALTER TABLE arrange_plans ADD COLUMN error TEXT NOT NULL DEFAULT ''")
+            }
+        }
+        val itemColumns = mutableListOf<String>()
+        db.rawQuery("PRAGMA table_info(arrange_plan_items)", null).use { rows ->
+            val nameColumn = rows.getColumnIndex("name")
+            while (rows.moveToNext()) itemColumns.add(rows.getString(nameColumn))
+        }
+        if (itemColumns.isNotEmpty()) {
+            if (!itemColumns.contains("source_tree")) {
+                db.execSQL("ALTER TABLE arrange_plan_items ADD COLUMN source_tree TEXT NOT NULL DEFAULT ''")
+            }
+            if (!itemColumns.contains("moved")) {
+                db.execSQL("ALTER TABLE arrange_plan_items ADD COLUMN moved INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!itemColumns.contains("move_error")) {
+                db.execSQL("ALTER TABLE arrange_plan_items ADD COLUMN move_error TEXT NOT NULL DEFAULT ''")
+            }
+            if (!itemColumns.contains("new_uri")) {
+                db.execSQL("ALTER TABLE arrange_plan_items ADD COLUMN new_uri TEXT NOT NULL DEFAULT ''")
+            }
+        }
     }
 
     private fun createScreensaverTables(db: SQLiteDatabase) {
@@ -2764,6 +2816,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                     ContentValues().apply {
                         put("plan_id", planId)
                         put("media_uri", item.mediaUri)
+                        put("source_tree", item.sourceTree)
                         put("origin_dir", item.originDir)
                         put("folder_position", item.folderPosition)
                         put("target_folder", item.targetFolder)
@@ -2771,6 +2824,205 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                     SQLiteDatabase.CONFLICT_REPLACE
                 )
             }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun arrangePlans(): List<ArrangePlanRow> = readableDatabase.rawQuery(
+        """SELECT id, created_ms, status, scope_label, file_count, folder_count,
+            moved_count, failed_count, folders_created, error
+            FROM arrange_plans ORDER BY id DESC LIMIT 10""",
+        null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(
+                    ArrangePlanRow(
+                        id = cursor.getLong(0),
+                        createdMs = cursor.getLong(1),
+                        status = cursor.getString(2),
+                        scopeLabel = cursor.getString(3),
+                        fileCount = cursor.getInt(4),
+                        folderCount = cursor.getInt(5),
+                        movedCount = cursor.getInt(6),
+                        failedCount = cursor.getInt(7),
+                        foldersCreated = cursor.getInt(8),
+                        error = cursor.getString(9)
+                    )
+                )
+            }
+        }
+    }
+
+    fun confirmArrangePlan(planId: Long) {
+        writableDatabase.update(
+            "arrange_plans",
+            ContentValues().apply {
+                put("status", "confirmed")
+                put("moved_count", 0)
+                put("failed_count", 0)
+                put("folders_created", 0)
+                put("error", "")
+            },
+            "id=? AND status='preview'",
+            arrayOf(planId.toString())
+        )
+        writableDatabase.execSQL(
+            "UPDATE arrange_plan_items SET moved=0, move_error='', new_uri='' WHERE plan_id=?",
+            arrayOf(planId)
+        )
+    }
+
+    fun clearArrangePlanError(planId: Long) {
+        writableDatabase.update(
+            "arrange_plans",
+            ContentValues().apply { put("error", "") },
+            "id=?",
+            arrayOf(planId.toString())
+        )
+    }
+
+    fun setArrangePlanError(planId: Long, message: String) {
+        writableDatabase.update(
+            "arrange_plans",
+            ContentValues().apply { put("error", message.take(180)) },
+            "id=?",
+            arrayOf(planId.toString())
+        )
+    }
+
+    fun arrangeConfirmedPlan(): ArrangePlanRow? = arrangePlans().firstOrNull { it.status == "confirmed" }
+
+    fun pendingArrangeMoveCount(planId: Long): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM arrange_plan_items WHERE plan_id=? AND moved=0",
+        arrayOf(planId.toString())
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    fun nextArrangeMoves(planId: Long, limit: Int): List<ArrangeMoveItem> = readableDatabase.rawQuery(
+        """SELECT media_uri, source_tree, target_folder FROM arrange_plan_items
+            WHERE plan_id=? AND moved=0 ORDER BY rowid LIMIT ?""",
+        arrayOf(planId.toString(), limit.toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(
+                    ArrangeMoveItem(
+                        mediaUri = cursor.getString(0),
+                        sourceTree = cursor.getString(1) ?: "",
+                        targetFolder = cursor.getString(2) ?: ""
+                    )
+                )
+            }
+        }
+    }
+
+    fun markArrangeMoveDone(planId: Long, mediaUri: String, newUri: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.update(
+                "arrange_plan_items",
+                ContentValues().apply {
+                    put("moved", 1)
+                    put("new_uri", newUri)
+                    put("move_error", "")
+                },
+                "plan_id=? AND media_uri=?",
+                arrayOf(planId.toString(), mediaUri)
+            )
+            db.execSQL(
+                "UPDATE arrange_plans SET moved_count=moved_count+1 WHERE id=?",
+                arrayOf(planId)
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun markArrangeMoveFailed(planId: Long, mediaUri: String, error: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.update(
+                "arrange_plan_items",
+                ContentValues().apply {
+                    put("moved", 2)
+                    put("move_error", error.take(180))
+                },
+                "plan_id=? AND media_uri=?",
+                arrayOf(planId.toString(), mediaUri)
+            )
+            db.execSQL(
+                "UPDATE arrange_plans SET failed_count=failed_count+1 WHERE id=?",
+                arrayOf(planId)
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun incrementArrangeFoldersCreated(planId: Long) {
+        writableDatabase.execSQL(
+            "UPDATE arrange_plans SET folders_created=folders_created+1 WHERE id=?",
+            arrayOf(planId)
+        )
+    }
+
+    fun finishArrangePlanExecution(planId: Long) {
+        writableDatabase.update(
+            "arrange_plans",
+            ContentValues().apply { put("status", "done") },
+            "id=? AND status='confirmed'",
+            arrayOf(planId.toString())
+        )
+    }
+
+    fun arrangeMoveErrors(planId: Long, offset: Int, limit: Int): ArrangeMoveErrorsPage {
+        val safeLimit = limit.coerceAtLeast(1)
+        val rows = readableDatabase.rawQuery(
+            """SELECT i.media_uri, m.name, i.move_error
+                FROM arrange_plan_items i LEFT JOIN media m ON m.uri=i.media_uri
+                WHERE i.plan_id=? AND i.moved=2
+                ORDER BY i.rowid LIMIT ? OFFSET ?""",
+            arrayOf(planId.toString(), (safeLimit + 1).toString(), offset.coerceAtLeast(0).toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(
+                        ArrangeMoveErrorRow(
+                            mediaName = cursor.getString(1) ?: cursor.getString(0),
+                            error = cursor.getString(2) ?: ""
+                        )
+                    )
+                }
+            }
+        }
+        return ArrangeMoveErrorsPage(rows.take(safeLimit), rows.size > safeLimit)
+    }
+
+    /**
+     * به‌روزرسانی URI یک رسانه پس از جابه‌جایی، همراه با همهٔ جدول‌های فرزند، در یک
+     * تراکنش با تعلیق محدودیت‌های کلید خارجی تا لحظهٔ ثبت.
+     */
+    fun renameMediaUri(oldUri: String, newUri: String) {
+        if (oldUri == newUri) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("PRAGMA defer_foreign_keys = ON")
+            listOf(
+                "tags", "collection_media", "person_faces", "video_scene_state",
+                "video_scenes", "similarity_media", "similarity_assets",
+                "slideshow_items", "backup_selection", "backup_queue",
+                "backup_manifest", "place_suggestions"
+            ).forEach { table ->
+                db.execSQL("UPDATE $table SET media_uri=? WHERE media_uri=?", arrayOf(newUri, oldUri))
+            }
+            db.execSQL("UPDATE media SET uri=? WHERE uri=?", arrayOf(newUri, oldUri))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -2821,27 +3073,6 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
-        }
-    }
-
-    fun arrangePlans(): List<ArrangePlanRow> = readableDatabase.rawQuery(
-        """SELECT id, created_ms, status, scope_label, file_count, folder_count
-            FROM arrange_plans ORDER BY id DESC LIMIT 10""",
-        null
-    ).use { cursor ->
-        buildList {
-            while (cursor.moveToNext()) {
-                add(
-                    ArrangePlanRow(
-                        id = cursor.getLong(0),
-                        createdMs = cursor.getLong(1),
-                        status = cursor.getString(2),
-                        scopeLabel = cursor.getString(3),
-                        fileCount = cursor.getInt(4),
-                        folderCount = cursor.getInt(5)
-                    )
-                )
-            }
         }
     }
 

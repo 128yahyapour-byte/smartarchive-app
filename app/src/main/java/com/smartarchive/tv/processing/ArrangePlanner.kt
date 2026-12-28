@@ -49,6 +49,7 @@ object ArrangePlanner {
             counters[base] = used + 1
             ArrangeItemRow(
                 mediaUri = candidate.uri,
+                sourceTree = candidate.sourceTreeUri,
                 originDir = originDirOf(candidate.uri),
                 folderPosition = folderIndex,
                 targetFolder = folderName(base, folderIndex)

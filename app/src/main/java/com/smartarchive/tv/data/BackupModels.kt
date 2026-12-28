@@ -92,3 +92,19 @@ data class RestoreResult(
     val skipped: Int,
     val failed: Int
 )
+
+data class BackupVerificationIssue(
+    val path: String,
+    val reason: String
+)
+
+data class BackupVerificationProgress(
+    val total: Int = 0,
+    val checked: Int = 0,
+    val healthy: Int = 0,
+    val corrupted: Int = 0,
+    val currentPath: String = "",
+    val issues: List<BackupVerificationIssue> = emptyList(),
+    val isRunning: Boolean = false,
+    val error: String = ""
+)
