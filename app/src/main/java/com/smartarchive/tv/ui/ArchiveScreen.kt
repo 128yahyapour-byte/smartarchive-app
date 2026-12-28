@@ -2018,6 +2018,23 @@ private fun SimilarMediaView(
         .filter { it.uri in selectedUris }
     val selectedBytes = selectedEntries.sumOf { it.sizeBytes.coerceAtLeast(0L) }
 
+    fun canMarkRedundant(uri: String): Boolean = groups.none { group ->
+        val groupUris = group.items.mapTo(mutableSetOf()) { it.media.uri }
+        uri in groupUris && groupUris.all { it == uri || it in selectedUris }
+    }
+
+    fun preserveGroupSelection(candidateGroups: List<SimilarMediaGroup>, selection: Set<String>): Set<String> {
+        val availableUris = candidateGroups.flatMap { group -> group.items.map { it.media.uri } }.toSet()
+        val safeSelection = selection.intersect(availableUris).toMutableSet()
+        candidateGroups.forEach { group ->
+            val groupUris = group.items.map { it.media.uri }.distinct()
+            if (groupUris.isNotEmpty() && groupUris.all { it in safeSelection }) {
+                safeSelection.remove(groupUris.first())
+            }
+        }
+        return safeSelection
+    }
+
     LaunchedEffect(progress.totalMedia, progress.indexedMedia, progress.totalScenes, progress.indexedScenes, duplicateCleanup.result) {
         val existingGroups = if (duplicateCleanup.result == null) groups else emptyList()
         loading = true
@@ -2028,8 +2045,10 @@ private fun SimilarMediaView(
                 selectedUris = emptySet()
             } else {
                 val firstPageIds = page.groups.mapTo(mutableSetOf()) { it.id }
-                groups = (page.groups + existingGroups.filterNot { it.id in firstPageIds })
+                val refreshedGroups = (page.groups + existingGroups.filterNot { it.id in firstPageIds })
                     .distinctBy { it.id }
+                groups = refreshedGroups
+                selectedUris = preserveGroupSelection(refreshedGroups, selectedUris)
             }
             hasMore = page.hasMore || (duplicateCleanup.result == null && existingGroups.size > page.groups.size)
         } finally {
@@ -2043,7 +2062,9 @@ private fun SimilarMediaView(
             loading = true
             try {
                 val page = loadGroups(groups.size)
-                groups = (groups + page.groups).distinctBy { it.id }
+                val loadedGroups = (groups + page.groups).distinctBy { it.id }
+                groups = loadedGroups
+                selectedUris = preserveGroupSelection(loadedGroups, selectedUris)
                 hasMore = page.hasMore
             } finally {
                 loading = false
@@ -2060,7 +2081,7 @@ private fun SimilarMediaView(
             fontSize = 15.sp
         )
         Text(
-            "انتخاب، فایل اصلی را علامت می‌زند؛ انتخاب یک فریم، کل ویدیوی اصلی را برای پشتیبان‌گیری و حذف مشخص می‌کند.",
+            "انتخاب، فایل اصلی را علامت می‌زند؛ انتخاب یک فریم، کل ویدیوی اصلی را مشخص می‌کند. از هر گروه دست‌کم یک فایل باید باقی بماند.",
             color = Muted,
             fontSize = 14.sp
         )
@@ -2103,9 +2124,14 @@ private fun SimilarMediaView(
                         group = group,
                         selectedUris = selectedUris,
                         selectionEnabled = duplicateCleanup.phase == "idle",
+                        canMarkRedundant = { uri -> canMarkRedundant(uri) },
                         onOpen = onOpen,
                         onToggleRedundant = { uri ->
-                            selectedUris = if (uri in selectedUris) selectedUris - uri else selectedUris + uri
+                            if (uri in selectedUris) {
+                                selectedUris = selectedUris - uri
+                            } else if (canMarkRedundant(uri)) {
+                                selectedUris = selectedUris + uri
+                            }
                         }
                     )
                 }
@@ -2135,6 +2161,7 @@ private fun SimilarMediaGroupCard(
     group: SimilarMediaGroup,
     selectedUris: Set<String>,
     selectionEnabled: Boolean,
+    canMarkRedundant: (String) -> Boolean,
     onOpen: (MediaEntry, Long) -> Unit,
     onToggleRedundant: (String) -> Unit
 ) {
@@ -2145,15 +2172,13 @@ private fun SimilarMediaGroupCard(
     }
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Text("$title · ${group.items.size} مورد", color = Gold, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-        val groupMediaUris = group.items.mapTo(mutableSetOf()) { it.media.uri }
-        val unselectedCount = groupMediaUris.count { it !in selectedUris }
         androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(group.items, key = { it.sceneId?.let { id -> "scene-$id" } ?: "media-${it.media.uri}" }) { item ->
                 val selected = item.media.uri in selectedUris
                 SimilarMediaItemCard(
                     item = item,
                     selected = selected,
-                    selectionEnabled = selectionEnabled && (selected || unselectedCount > 1),
+                    selectionEnabled = selectionEnabled && (selected || canMarkRedundant(item.media.uri)),
                     onClick = { onOpen(item.media, item.timestampMs) },
                     onToggleRedundant = { onToggleRedundant(item.media.uri) }
                 )
