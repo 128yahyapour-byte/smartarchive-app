@@ -235,6 +235,8 @@ fun ArchiveScreen(
     onRefreshPlaces: () -> Unit,
     onSetScreensaverEnabled: (Boolean) -> Unit,
     onSetScreensaverCollection: (Long?) -> Unit,
+    onSetAutoBackup: (Boolean) -> Unit,
+    onSetAutoBackupInterval: (Int) -> Unit,
     onToggleMediaSensitive: (String, Boolean) -> Unit,
     onToggleMediaFavorite: (String, Boolean) -> Unit,
     loadFavorites: suspend (Int) -> MediaPage,
@@ -702,7 +704,12 @@ fun ArchiveScreen(
                     collectionId = state.screensaverCollectionId,
                     collections = state.collections,
                     onSetEnabled = onSetScreensaverEnabled,
-                    onSetCollection = onSetScreensaverCollection
+                    onSetCollection = onSetScreensaverCollection,
+                    autoBackupEnabled = state.autoBackupEnabled,
+                    autoBackupIntervalDays = state.autoBackupIntervalDays,
+                    backupDestinationSet = state.backup.destTreeUri.isNotBlank(),
+                    onSetAutoBackup = onSetAutoBackup,
+                    onSetAutoBackupInterval = onSetAutoBackupInterval
                 )
                 showArrange -> ArrangeView(
                     state = arrangeState,

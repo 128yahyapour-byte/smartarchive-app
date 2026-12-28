@@ -48,7 +48,12 @@ fun SettingsView(
     collectionId: Long?,
     collections: List<ArchiveCollection>,
     onSetEnabled: (Boolean) -> Unit,
-    onSetCollection: (Long?) -> Unit
+    onSetCollection: (Long?) -> Unit,
+    autoBackupEnabled: Boolean = false,
+    autoBackupIntervalDays: Int = 7,
+    backupDestinationSet: Boolean = false,
+    onSetAutoBackup: (Boolean) -> Unit = {},
+    onSetAutoBackupInterval: (Int) -> Unit = {}
 ) {
     var showCollectionPicker by remember { mutableStateOf(false) }
     val selectedCollection = collections.firstOrNull { it.id == collectionId }
@@ -115,6 +120,64 @@ fun SettingsView(
                     color = Muted,
                     fontSize = 13.sp
                 )
+            }
+        }
+
+        Surface(color = Panel, shape = RoundedCornerShape(12.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("پشتیبان‌گیری دوره‌ای خودکار", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "در هر دور، فقط رسانه‌های تازه یا تغییرکرده (بر پایهٔ تاریخ و اندازه) روی مقصد پشتیبان ثبت‌شده پشتیبان می‌گیرد؛ فایل‌های حساس کنار گذاشته می‌شوند و نتیجه در تاریخچهٔ پشتیبان ثبت می‌شود.",
+                            color = Muted,
+                            fontSize = 14.sp
+                        )
+                    }
+                    Button(
+                        onClick = { onSetAutoBackup(!autoBackupEnabled) },
+                        enabled = backupDestinationSet || !autoBackupEnabled,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (autoBackupEnabled) Mint else Raised,
+                            contentColor = Ink
+                        )
+                    ) {
+                        Text(if (autoBackupEnabled) "روشن" else "خاموش")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("فاصله:", color = Paper, fontSize = 15.sp)
+                    OutlinedButton(
+                        onClick = { onSetAutoBackupInterval(1) },
+                        enabled = autoBackupEnabled && autoBackupIntervalDays != 1
+                    ) {
+                        Text(if (autoBackupIntervalDays == 1) "۲۴ ساعت ✓" else "۲۴ ساعت")
+                    }
+                    OutlinedButton(
+                        onClick = { onSetAutoBackupInterval(7) },
+                        enabled = autoBackupEnabled && autoBackupIntervalDays != 7
+                    ) {
+                        Text(if (autoBackupIntervalDays == 7) "۷ روز ✓" else "۷ روز")
+                    }
+                }
+                if (!backupDestinationSet) {
+                    Text(
+                        "اول از بخش پشتیبان، مقصد پشتیبان را روی درایو انتخاب کن.",
+                        color = Gold,
+                        fontSize = 13.sp
+                    )
+                }
             }
         }
     }

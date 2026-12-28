@@ -10,7 +10,7 @@ import java.util.Date
 import java.util.GregorianCalendar
 import java.util.Locale
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 13) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 14) {
     private data class ExistingFace(
         val id: Long,
         val left: Float,
@@ -140,6 +140,40 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         if (oldVersion < 11) createArrangeTables(db)
         if (oldVersion < 12) createCleanupHistoryTables(db)
         if (oldVersion < 13) createFavoriteColumn(db)
+        if (oldVersion < 14) createAutoBackupTables(db)
+    }
+
+    private fun createAutoBackupTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS auto_backup_files (
+                media_uri TEXT PRIMARY KEY NOT NULL,
+                date_taken INTEGER NOT NULL DEFAULT 0,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                backed_up_ms INTEGER NOT NULL DEFAULT 0
+            )""".trimIndent()
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS auto_backup_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_ms INTEGER NOT NULL,
+                folder_name TEXT NOT NULL,
+                folder_uri TEXT NOT NULL,
+                failed_count INTEGER NOT NULL DEFAULT 0,
+                history_id INTEGER NOT NULL DEFAULT 0
+            )""".trimIndent()
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS auto_backup_session_files (
+                session_id INTEGER NOT NULL,
+                media_uri TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                mime_type TEXT NOT NULL DEFAULT '',
+                path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                sha256 TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(session_id, media_uri)
+            )""".trimIndent()
+        )
     }
 
     private fun createFavoriteColumn(db: SQLiteDatabase) {
@@ -2883,6 +2917,206 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             },
             SQLiteDatabase.CONFLICT_REPLACE
         )
+    }
+
+    fun autoBackupEnabled(): Boolean = readableDatabase.rawQuery(
+        "SELECT text_value FROM backup_settings WHERE setting_key='auto_backup_enabled'",
+        null
+    ).use { cursor -> cursor.moveToFirst() && cursor.getString(0) == "1" }
+
+    fun setAutoBackupEnabled(enabled: Boolean) {
+        writableDatabase.insertWithOnConflict(
+            "backup_settings",
+            null,
+            ContentValues().apply {
+                put("setting_key", "auto_backup_enabled")
+                put("text_value", if (enabled) "1" else "0")
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun autoBackupIntervalDays(): Int = readableDatabase.rawQuery(
+        "SELECT text_value FROM backup_settings WHERE setting_key='auto_backup_interval_days'",
+        null
+    ).use { cursor -> cursor.moveToFirst()?.let { it.getString(0).toIntOrNull() } ?: 7 }
+
+    fun setAutoBackupIntervalDays(days: Int) {
+        writableDatabase.insertWithOnConflict(
+            "backup_settings",
+            null,
+            ContentValues().apply {
+                put("setting_key", "auto_backup_interval_days")
+                put("text_value", days.toString())
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun startBackupHistoryRun(folderName: String, folderUri: String): Long =
+        writableDatabase.insert(
+            "backup_history",
+            null,
+            ContentValues().apply {
+                put("dest_tree_uri", "")
+                put("dir_uri", folderUri)
+                put("started_ms", System.currentTimeMillis())
+                put("media_count", 0)
+                put("thumb_count", 0)
+                put("verified_files", 0)
+                put("failed_files", 0)
+                put("cancelled", 0)
+            }
+        )
+
+    fun finishBackupHistoryRun(historyId: Long, mediaCount: Int, verifiedCount: Int, failedCount: Int) {
+        writableDatabase.update(
+            "backup_history",
+            ContentValues().apply {
+                put("finished_ms", System.currentTimeMillis())
+                put("media_count", mediaCount)
+                put("thumb_count", 0)
+                put("verified_files", verifiedCount)
+                put("failed_files", failedCount)
+            },
+            "id=?",
+            arrayOf(historyId.toString())
+        )
+    }
+
+    fun createAutoBackupSession(folderName: String, folderUri: String, historyId: Long): Long =
+        writableDatabase.insert(
+            "auto_backup_sessions",
+            null,
+            ContentValues().apply {
+                put("started_ms", System.currentTimeMillis())
+                put("folder_name", folderName)
+                put("folder_uri", folderUri)
+                put("failed_count", 0)
+                put("history_id", historyId)
+            }
+        )
+
+    fun activeAutoBackupSession(): Long? = readableDatabase.rawQuery(
+        "SELECT id FROM auto_backup_sessions ORDER BY id LIMIT 1",
+        null
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+
+    fun activeAutoBackupSessionUri(sessionId: Long): String? = readableDatabase.rawQuery(
+        "SELECT folder_uri FROM auto_backup_sessions WHERE id=?",
+        arrayOf(sessionId.toString())
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+
+    fun autoBackupSessionHistoryId(sessionId: Long): Long = readableDatabase.rawQuery(
+        "SELECT history_id FROM auto_backup_sessions WHERE id=?",
+        arrayOf(sessionId.toString())
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else 0L }
+
+    fun nextAutoChangedBatch(sessionId: Long, limit: Int): List<MediaEntry> = readableDatabase.rawQuery(
+        """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
+            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
+            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
+            FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
+            WHERE m.sensitive=0
+              AND NOT EXISTS (SELECT 1 FROM auto_backup_files a WHERE a.media_uri=m.uri AND a.date_taken=m.date_taken AND a.size_bytes=m.size_bytes)
+              AND NOT EXISTS (SELECT 1 FROM auto_backup_session_files f WHERE f.media_uri=m.uri AND f.session_id=?)
+            GROUP BY m.uri ORDER BY m.date_taken DESC, m.uri ASC LIMIT ?""",
+        arrayOf(sessionId.toString(), limit.toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(cursor.toMediaEntry())
+        }
+    }
+
+    fun totalChangedForSession(sessionId: Long): Int = readableDatabase.rawQuery(
+        """SELECT COUNT(*) FROM media m
+            WHERE m.sensitive=0
+              AND NOT EXISTS (SELECT 1 FROM auto_backup_files a WHERE a.media_uri=m.uri AND a.date_taken=m.date_taken AND a.size_bytes=m.size_bytes)
+              AND NOT EXISTS (SELECT 1 FROM auto_backup_session_files f WHERE f.media_uri=m.uri AND f.session_id=?)""",
+        arrayOf(sessionId.toString())
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    fun insertAutoBackupSessionFile(sessionId: Long, entry: MediaEntry, path: String, sha256: String) {
+        writableDatabase.insertWithOnConflict(
+            "auto_backup_session_files",
+            null,
+            ContentValues().apply {
+                put("session_id", sessionId)
+                put("media_uri", entry.uri)
+                put("file_name", entry.name)
+                put("mime_type", entry.mimeType.ifBlank { "application/octet-stream" })
+                put("path", path)
+                put("size_bytes", entry.sizeBytes)
+                put("sha256", sha256)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun incrementAutoBackupSessionFailed(sessionId: Long) {
+        writableDatabase.execSQL(
+            "UPDATE auto_backup_sessions SET failed_count=failed_count+1 WHERE id=?",
+            arrayOf(sessionId)
+        )
+    }
+
+    fun autoBackupSessionFileCount(sessionId: Long): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM auto_backup_session_files WHERE session_id=?",
+        arrayOf(sessionId.toString())
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    fun allAutoBackupSessionFiles(sessionId: Long): List<AutoBackupManifestFile> = readableDatabase.rawQuery(
+        "SELECT path, file_name, size_bytes, sha256 FROM auto_backup_session_files WHERE session_id=? ORDER BY path",
+        arrayOf(sessionId.toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(
+                    AutoBackupManifestFile(
+                        path = cursor.getString(0),
+                        fileName = cursor.getString(1),
+                        sizeBytes = cursor.getLong(2),
+                        sha256 = cursor.getString(3)
+                    )
+                )
+            }
+        }
+    }
+
+    fun autoBackupSessionFailedCount(sessionId: Long): Int = readableDatabase.rawQuery(
+        "SELECT failed_count FROM auto_backup_sessions WHERE id=?",
+        arrayOf(sessionId.toString())
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+
+    fun finishAutoBackupSession(sessionId: Long, historyId: Long, mediaCount: Int, verifiedCount: Int, failedCount: Int) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.rawQuery(
+                "SELECT media_uri, date_taken, size_bytes FROM auto_backup_session_files WHERE session_id=?",
+                arrayOf(sessionId.toString())
+            ).use { rows ->
+                while (rows.moveToNext()) {
+                    db.insertWithOnConflict(
+                        "auto_backup_files",
+                        null,
+                        ContentValues().apply {
+                            put("media_uri", rows.getString(0))
+                            put("date_taken", rows.getLong(1))
+                            put("size_bytes", rows.getLong(2))
+                            put("backed_up_ms", System.currentTimeMillis())
+                        },
+                        SQLiteDatabase.CONFLICT_REPLACE
+                    )
+                }
+            }
+            db.delete("auto_backup_session_files", "session_id=?", arrayOf(sessionId.toString()))
+            db.delete("auto_backup_sessions", "id=?", arrayOf(sessionId.toString()))
+            if (historyId > 0) finishBackupHistoryRun(historyId, mediaCount, verifiedCount, failedCount)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun cleanupTotals(): CleanupTotals = readableDatabase.rawQuery(

@@ -207,6 +207,8 @@ class MainActivity : ComponentActivity() {
                     onRefreshPlaces = viewModel::refreshPlaceProgress,
                     onSetScreensaverEnabled = viewModel::setScreensaverEnabled,
                     onSetScreensaverCollection = viewModel::setScreensaverCollection,
+                    onSetAutoBackup = viewModel::setAutoBackupEnabled,
+                    onSetAutoBackupInterval = viewModel::setAutoBackupInterval,
                     onToggleMediaSensitive = viewModel::toggleMediaSensitive,
                     onToggleMediaFavorite = viewModel::toggleMediaFavorite,
                     loadFavorites = viewModel::favoritesPage,

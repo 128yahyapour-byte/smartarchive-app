@@ -49,6 +49,7 @@ import com.smartarchive.tv.data.VideoSceneVideosPage
 import com.smartarchive.tv.processing.ArchiveScheduler
 import com.smartarchive.tv.processing.ArrangePlanner
 import com.smartarchive.tv.processing.ArrangeScheduler
+import com.smartarchive.tv.processing.AutoBackupScheduler
 import com.smartarchive.tv.processing.BackupRestore
 import com.smartarchive.tv.processing.BackupScheduler
 import com.smartarchive.tv.processing.DriveHealth
@@ -86,6 +87,8 @@ data class ArchiveUiState(
     val placeProgress: PlaceProgress = PlaceProgress(),
     val screensaverEnabled: Boolean = false,
     val screensaverCollectionId: Long? = null,
+    val autoBackupEnabled: Boolean = false,
+    val autoBackupIntervalDays: Int = 7,
     val sensitiveUris: Set<String> = emptySet(),
     val favoriteUris: Set<String> = emptySet(),
     val duplicateCleanup: DuplicateCleanupState = DuplicateCleanupState(),
@@ -119,6 +122,8 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             val placeProgress = database.placeProgress()
             val screensaverEnabled = database.screensaverEnabled()
             val screensaverCollectionId = database.screensaverCollectionId()
+            val autoBackupEnabled = database.autoBackupEnabled()
+            val autoBackupIntervalDays = database.autoBackupIntervalDays()
             val treeSources = database.folderSources()
             val dashboardDrives = buildList {
                 treeSources.forEach { (uri, label) ->
@@ -152,6 +157,8 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 favoriteUris = database.favoriteUris().toSet(),
                 screensaverEnabled = screensaverEnabled,
                 screensaverCollectionId = screensaverCollectionId,
+                autoBackupEnabled = autoBackupEnabled,
+                autoBackupIntervalDays = autoBackupIntervalDays,
                 treeSources = treeSources,
                 dashboardDrives = dashboardDrives,
                 lastBackupAt = database.lastBackupFinishedMs(),
@@ -557,7 +564,9 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             _state.value = _state.value.copy(
                 screensaverEnabled = database.screensaverEnabled(),
-                screensaverCollectionId = database.screensaverCollectionId()
+                screensaverCollectionId = database.screensaverCollectionId(),
+                autoBackupEnabled = database.autoBackupEnabled(),
+                autoBackupIntervalDays = database.autoBackupIntervalDays()
             )
         }
     }
@@ -572,6 +581,28 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
     fun setScreensaverCollection(collectionId: Long?) {
         viewModelScope.launch(Dispatchers.IO) {
             database.setScreensaverCollection(collectionId)
+            refreshScreensaverSettings()
+        }
+    }
+
+    fun setAutoBackupEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.setAutoBackupEnabled(enabled)
+            if (enabled) {
+                AutoBackupScheduler.schedule(getApplication(), database.autoBackupIntervalDays())
+            } else {
+                AutoBackupScheduler.cancel(getApplication())
+            }
+            refreshScreensaverSettings()
+        }
+    }
+
+    fun setAutoBackupInterval(days: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.setAutoBackupIntervalDays(days)
+            if (database.autoBackupEnabled()) {
+                AutoBackupScheduler.schedule(getApplication(), days)
+            }
             refreshScreensaverSettings()
         }
     }
