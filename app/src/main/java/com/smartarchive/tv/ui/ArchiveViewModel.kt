@@ -20,6 +20,7 @@ import com.smartarchive.tv.data.BackupState
 import com.smartarchive.tv.data.CleanupFileStatusPage
 import com.smartarchive.tv.data.CleanupRunsPage
 import com.smartarchive.tv.data.CleanupTotals
+import com.smartarchive.tv.data.CameraGroup
 import com.smartarchive.tv.data.DriveSpaceRow
 import com.smartarchive.tv.data.BackupVerificationProgress
 import com.smartarchive.tv.data.DuplicateCleanupEligibility
@@ -54,6 +55,7 @@ import com.smartarchive.tv.processing.ArrangeScheduler
 import com.smartarchive.tv.processing.AutoBackupScheduler
 import com.smartarchive.tv.processing.BackupRestore
 import com.smartarchive.tv.processing.BackupScheduler
+import com.smartarchive.tv.processing.CameraScheduler
 import com.smartarchive.tv.processing.DriveHealth
 import com.smartarchive.tv.processing.MemoriesScheduler
 import com.smartarchive.tv.processing.DuplicateCleanup
@@ -93,6 +95,7 @@ data class ArchiveUiState(
     val autoBackupEnabled: Boolean = false,
     val autoBackupIntervalDays: Int = 7,
     val memoriesPending: Int = 0,
+    val camerasPending: Int = 0,
     val sensitiveUris: Set<String> = emptySet(),
     val favoriteUris: Set<String> = emptySet(),
     val duplicateCleanup: DuplicateCleanupState = DuplicateCleanupState(),
@@ -164,6 +167,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 autoBackupEnabled = autoBackupEnabled,
                 autoBackupIntervalDays = autoBackupIntervalDays,
                 memoriesPending = database.memoriesPendingCount(),
+                camerasPending = database.camerasPendingCount(),
                 treeSources = treeSources,
                 dashboardDrives = dashboardDrives,
                 lastBackupAt = database.lastBackupFinishedMs(),
@@ -282,6 +286,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             if (database.backupState().isActive) BackupScheduler.schedule(getApplication())
             if (database.pendingPlacesWork()) PlacesScheduler.schedule(getApplication())
             if (database.arrangeConfirmedPlan() != null) ArrangeScheduler.schedule(getApplication())
+            if (database.camerasPendingCount() > 0) CameraScheduler.schedule(getApplication())
             refresh(resetMedia = true)
         }
     }
@@ -670,6 +675,26 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     suspend fun memoryMedia(year: Int, offset: Int): MediaPage = withContext(Dispatchers.IO) {
         database.memoryMediaPage(year, offset)
+    }
+
+    fun refreshCamerasProgress() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.value = _state.value.copy(camerasPending = database.camerasPendingCount())
+        }
+    }
+
+    fun startCameraScan() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (database.camerasPendingCount() > 0) CameraScheduler.schedule(getApplication())
+        }
+    }
+
+    suspend fun cameraGroups(): List<CameraGroup> = withContext(Dispatchers.IO) {
+        database.cameraGroups()
+    }
+
+    suspend fun cameraMedia(camera: String, offset: Int): MediaPage = withContext(Dispatchers.IO) {
+        database.cameraMediaPage(camera, offset)
     }
 
     private val _arrangeState = MutableStateFlow(ArrangeUiState())

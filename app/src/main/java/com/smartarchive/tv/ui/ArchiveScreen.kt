@@ -81,6 +81,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.smartarchive.tv.data.ArchiveCollection
 import com.smartarchive.tv.data.ArchiveCounts
+import com.smartarchive.tv.data.CameraGroup
 import com.smartarchive.tv.data.ArrangeMoveErrorsPage
 import com.smartarchive.tv.data.ArrangePreviewPage
 import com.smartarchive.tv.data.ArrangeRules
@@ -250,6 +251,10 @@ fun ArchiveScreen(
     loadMemoryMedia: suspend (Int, Int) -> MediaPage,
     onOpenMemories: () -> Unit,
     onRefreshMemories: () -> Unit,
+    loadCameraGroups: suspend () -> List<CameraGroup>,
+    loadCameraMedia: suspend (String, Int) -> MediaPage,
+    onOpenCameras: () -> Unit,
+    onRefreshCameras: () -> Unit,
     loadSimilarGroupKey: suspend (String) -> SimilarGroupKey?,
     arrangeState: ArrangeUiState,
     onBuildArrangePlan: (ArrangeRules) -> Unit,
@@ -277,6 +282,7 @@ fun ArchiveScreen(
     var showDashboard by remember { mutableStateOf(false) }
     var showFavorites by remember { mutableStateOf(false) }
     var showMemories by remember { mutableStateOf(false) }
+    var showCameras by remember { mutableStateOf(false) }
     var pendingSimilarKey by remember { mutableStateOf<SimilarGroupKey?>(null) }
     val screenScope = rememberCoroutineScope()
     var slideshowSource by remember { mutableStateOf<SlideshowSource?>(null) }
@@ -425,6 +431,7 @@ fun ArchiveScreen(
                     showDashboard = false
                     showFavorites = false
                     showMemories = false
+                    showCameras = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -442,6 +449,7 @@ fun ArchiveScreen(
                     showDashboard = false
                     showFavorites = false
                     showMemories = false
+                    showCameras = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -459,6 +467,7 @@ fun ArchiveScreen(
                     showDashboard = false
                     showFavorites = false
                     showMemories = false
+                    showCameras = false
                     currentCollection = null
                     currentPerson = null
                 })
@@ -476,6 +485,7 @@ fun ArchiveScreen(
                     showDashboard = false
                     showFavorites = false
                     showMemories = false
+                    showCameras = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -493,6 +503,7 @@ fun ArchiveScreen(
                     showDashboard = false
                     showFavorites = false
                     showMemories = false
+                    showCameras = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -510,6 +521,7 @@ fun ArchiveScreen(
                     showDashboard = false
                     showFavorites = false
                     showMemories = false
+                    showCameras = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -527,6 +539,7 @@ fun ArchiveScreen(
                     showDashboard = false
                     showFavorites = false
                     showMemories = false
+                    showCameras = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -544,6 +557,7 @@ fun ArchiveScreen(
                     showDashboard = false
                     showFavorites = false
                     showMemories = false
+                    showCameras = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -561,6 +575,7 @@ fun ArchiveScreen(
                     showDashboard = false
                     showFavorites = false
                     showMemories = false
+                    showCameras = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -578,6 +593,7 @@ fun ArchiveScreen(
                     showDashboard = false
                     showFavorites = false
                     showMemories = false
+                    showCameras = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -585,6 +601,8 @@ fun ArchiveScreen(
                     showCleanupHistory = true
                     showDashboard = false
                     showFavorites = false
+                    showMemories = false
+                    showCameras = false
                     showArrange = false
                     showSettings = false
                     showPlaces = false
@@ -600,6 +618,8 @@ fun ArchiveScreen(
                 SectionButton("داشبورد", selected = showDashboard, onClick = {
                     showDashboard = true
                     showFavorites = false
+                    showMemories = false
+                    showCameras = false
                     showCleanupHistory = false
                     showArrange = false
                     showSettings = false
@@ -616,6 +636,7 @@ fun ArchiveScreen(
                 SectionButton("علاقه‌مندی‌ها", selected = showFavorites, onClick = {
                     showFavorites = true
                     showMemories = false
+                    showCameras = false
                     showDashboard = false
                     showCleanupHistory = false
                     showArrange = false
@@ -632,6 +653,25 @@ fun ArchiveScreen(
                 })
                 SectionButton("خاطرات", selected = showMemories, onClick = {
                     showMemories = true
+                    showCameras = false
+                    showFavorites = false
+                    showDashboard = false
+                    showCleanupHistory = false
+                    showArrange = false
+                    showSettings = false
+                    showPlaces = false
+                    showBackup = false
+                    showSimilarMedia = false
+                    showVideoScenes = false
+                    showSearch = false
+                    showPeople = false
+                    showCollections = false
+                    currentPerson = null
+                    currentCollection = null
+                })
+                SectionButton("دوربین‌ها", selected = showCameras, onClick = {
+                    showCameras = true
+                    showMemories = false
                     showFavorites = false
                     showDashboard = false
                     showCleanupHistory = false
@@ -807,6 +847,14 @@ fun ArchiveScreen(
                     onStartSlideshow = { year -> startMemoriesSlideshow(year) },
                     onStarted = onOpenMemories,
                     onRefresh = onRefreshMemories
+                )
+                showCameras -> CameraView(
+                    pendingCount = state.camerasPending,
+                    loadGroups = loadCameraGroups,
+                    loadCameraMedia = loadCameraMedia,
+                    onOpen = { entry -> openMedia(entry) },
+                    onStarted = onOpenCameras,
+                    onRefresh = onRefreshCameras
                 )
                 state.media.isEmpty() -> EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
                 showCollections && currentCollection == null -> CollectionsView(

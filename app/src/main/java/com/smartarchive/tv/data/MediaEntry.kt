@@ -185,6 +185,12 @@ data class MemoryYear(
     val previewUri: String?
 )
 
+data class CameraGroup(
+    val name: String,
+    val count: Int,
+    val previewUri: String?
+)
+
 data class MemoryYearPage(
     val years: List<MemoryYear>,
     val hasMore: Boolean

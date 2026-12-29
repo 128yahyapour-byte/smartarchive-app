@@ -13,7 +13,7 @@ import java.util.GregorianCalendar
 import java.util.Locale
 import kotlin.math.sqrt
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 17) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 18) {
     private data class ExistingFace(
         val id: Long,
         val left: Float,
@@ -77,7 +77,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 favorite INTEGER NOT NULL DEFAULT 0,
                 memory_scanned INTEGER NOT NULL DEFAULT 0,
                 face_embedding_model INTEGER NOT NULL DEFAULT 0,
-                label_model INTEGER NOT NULL DEFAULT 0
+                label_model INTEGER NOT NULL DEFAULT 0,
+                camera_scanned INTEGER NOT NULL DEFAULT 0
             )""".trimIndent()
         )
         db.execSQL("CREATE INDEX media_date_idx ON media(date_taken DESC)")
@@ -139,6 +140,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         createSlideshowTables(db)
         createArrangeTables(db)
         createCleanupHistoryTables(db)
+        createMemoriesTables(db)
+        createAutoBackupTables(db)
+        createCameraTables(db)
         db.execSQL("PRAGMA foreign_keys=ON")
     }
 
@@ -162,6 +166,24 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         if (oldVersion < 15) createMemoriesTables(db)
         if (oldVersion < 16) upgradeFaceRecognition(db)
         if (oldVersion < 17) upgradeVisualLabels(db)
+        if (oldVersion < 18) createCameraTables(db)
+    }
+    private fun createCameraTables(db: SQLiteDatabase) {
+        val columns = mutableListOf<String>()
+        db.rawQuery("PRAGMA table_info(media)", null).use { rows ->
+            val nameColumn = rows.getColumnIndex("name")
+            while (rows.moveToNext()) columns.add(rows.getString(nameColumn))
+        }
+        if (!columns.contains("camera_scanned")) {
+            db.execSQL("ALTER TABLE media ADD COLUMN camera_scanned INTEGER NOT NULL DEFAULT 0")
+        }
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS camera_groups (
+                media_uri TEXT PRIMARY KEY NOT NULL,
+                camera TEXT NOT NULL
+            )""".trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS camera_groups_name_idx ON camera_groups(camera)")
     }
 
     private fun upgradeVisualLabels(db: SQLiteDatabase) {
@@ -3317,6 +3339,74 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             WHERE d.year=? GROUP BY m.uri
             ORDER BY m.date_taken ASC LIMIT ? OFFSET ?""",
         arrayOf(year.toString(), (limit + 1).toString(), offset.coerceAtLeast(0).toString()),
+        limit
+    )
+
+    fun camerasPendingCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM media WHERE camera_scanned=0",
+        null
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    fun nextCameraBatch(limit: Int): List<String> = readableDatabase.rawQuery(
+        "SELECT uri FROM media WHERE camera_scanned=0 ORDER BY uri LIMIT ?",
+        arrayOf(limit.toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(cursor.getString(0))
+        }
+    }
+
+    fun markCameraScanned(mediaUri: String, camera: String?) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (!camera.isNullOrBlank()) {
+                db.insertWithOnConflict(
+                    "camera_groups",
+                    null,
+                    ContentValues().apply {
+                        put("media_uri", mediaUri)
+                        put("camera", camera.take(80))
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.update("media", ContentValues().apply { put("camera_scanned", 1) }, "uri=?", arrayOf(mediaUri))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun cameraGroups(): List<CameraGroup> = readableDatabase.rawQuery(
+        """SELECT c.camera, COUNT(*),
+            (SELECT m.uri FROM camera_groups c2 JOIN media m ON m.uri=c2.media_uri
+             WHERE c2.camera=c.camera ORDER BY m.date_taken DESC LIMIT 1)
+            FROM camera_groups c GROUP BY c.camera ORDER BY COUNT(*) DESC""",
+        null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(
+                    CameraGroup(
+                        name = cursor.getString(0),
+                        count = cursor.getInt(1),
+                        previewUri = if (cursor.isNull(2)) null else cursor.getString(2)
+                    )
+                )
+            }
+        }
+    }
+
+    fun cameraMediaPage(camera: String, offset: Int, limit: Int): MediaPage = readMediaPage(
+        """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
+            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
+            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
+            FROM camera_groups c JOIN media m ON m.uri=c.media_uri
+            LEFT JOIN tags t ON t.media_uri=m.uri
+            WHERE c.camera=? GROUP BY m.uri
+            ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
+        arrayOf(camera, (limit + 1).toString(), offset.coerceAtLeast(0).toString()),
         limit
     )
 
