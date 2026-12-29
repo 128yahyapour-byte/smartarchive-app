@@ -9,6 +9,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +47,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -136,18 +138,18 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val Ink = Color(0xFF0D1920)
-private val Panel = Color(0xFF14262F)
-private val Raised = Color(0xFF1B333D)
-private val Mint = Color(0xFF68D8C5)
-private val Gold = Color(0xFFF1B66A)
-private val Paper = Color(0xFFE7F0ED)
-private val Muted = Color(0xFFA5B8B8)
+private val Ink = Color(0xFFF2F2F7)
+private val Panel = Color(0xFFFFFFFF)
+private val Raised = Color(0xFFE5E5EA)
+private val Mint = Color(0xFF007AFF)
+private val Gold = Color(0xFFFF9500)
+private val Paper = Color(0xFF1C1C1E)
+private val Muted = Color(0xFF8E8E93)
 
 @Composable
 fun SmartArchiveTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = darkColorScheme(
+        colorScheme = lightColorScheme(
             primary = Mint,
             onPrimary = Ink,
             secondary = Gold,
@@ -1080,22 +1082,22 @@ private fun MediaTimeline(
         state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         groups.forEachIndexed { groupIndex, (month, entries) ->
             item(key = "month-$groupIndex-$month") {
                 Text(
                     text = month,
-                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
-                    color = Gold,
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.SemiBold
+                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                    color = Paper,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
-            items(entries.chunked(5), key = { row -> "row-${row.firstOrNull()?.uri.orEmpty()}" }) { row ->
+            items(entries.chunked(6), key = { row -> "row-${row.firstOrNull()?.uri.orEmpty()}" }) { row ->
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     row.forEach { entry ->
                         MediaCard(entry = entry, onClick = { onOpen(entry) })
@@ -1108,22 +1110,31 @@ private fun MediaTimeline(
 
 @Composable
 private fun MediaCard(entry: MediaEntry, onClick: () -> Unit) {
-    FocusCard(onClick = onClick, modifier = Modifier.width(188.dp).height(122.dp)) {
-        Box(modifier = Modifier.fillMaxWidth().height(112.dp)) {
-            MediaThumbnail(entry = entry, targetSize = 420, modifier = Modifier.fillMaxSize())
-            if (entry.isVideo) {
-                Surface(
-                    color = Ink.copy(alpha = 0.82f),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp)
-                ) {
-                    Text(
-                        text = if (entry.durationMs > 0) "ویدیو · ${formatDuration(entry.durationMs)}" else "ویدیو",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        color = Paper,
-                        fontSize = 12.sp
-                    )
-                }
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .width(188.dp)
+            .height(122.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .border(
+                width = if (focused) 3.dp else 0.dp,
+                color = if (focused) Mint else Color.Transparent
+            )
+            .clickable { onClick() }
+    ) {
+        MediaThumbnail(entry = entry, targetSize = 420, modifier = Modifier.fillMaxSize())
+        if (entry.isVideo) {
+            Surface(
+                color = Ink.copy(alpha = 0.82f),
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
+            ) {
+                Text(
+                    text = if (entry.durationMs > 0) "ویدیو · ${formatDuration(entry.durationMs)}" else "ویدیو",
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    color = Paper,
+                    fontSize = 12.sp
+                )
             }
         }
     }
@@ -1141,7 +1152,7 @@ private fun FocusCard(
         modifier = modifier.onFocusChanged { focused = it.isFocused },
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = Panel),
-        border = if (focused) BorderStroke(3.dp, Mint) else BorderStroke(1.dp, Color(0xFF29434D)),
+        border = if (focused) BorderStroke(3.dp, Mint) else BorderStroke(1.dp, Color(0xFFD1D1D6)),
         elevation = CardDefaults.cardElevation(defaultElevation = if (focused) 7.dp else 1.dp)
     ) {
         content()

@@ -54,12 +54,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val Panel = Color(0xFF14262F)
-private val Raised = Color(0xFF1B333D)
-private val Mint = Color(0xFF68D8C5)
-private val Gold = Color(0xFFF1B66A)
-private val Paper = Color(0xFFE7F0ED)
-private val Muted = Color(0xFFA5B8B8)
+private val Panel = Color(0xFFFFFFFF)
+private val Raised = Color(0xFFE5E5EA)
+private val Mint = Color(0xFF007AFF)
+private val Gold = Color(0xFFFF9500)
+private val Paper = Color(0xFF1C1C1E)
+private val Muted = Color(0xFF8E8E93)
 
 @Composable
 fun CameraView(
@@ -236,7 +236,7 @@ private fun CameraGroupCard(group: CameraGroup, onClick: () -> Unit) {
             .onFocusChanged { focused = it.isFocused },
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = Panel),
-        border = if (focused) BorderStroke(3.dp, Mint) else BorderStroke(1.dp, Color(0xFF29434D)),
+        border = if (focused) BorderStroke(3.dp, Mint) else BorderStroke(1.dp, Color(0xFFD1D1D6)),
         elevation = CardDefaults.cardElevation(defaultElevation = if (focused) 7.dp else 1.dp)
     ) {
         Column {
@@ -271,7 +271,7 @@ private fun CameraMediaCard(entry: MediaEntry, onClick: () -> Unit) {
             .onFocusChanged { focused = it.isFocused },
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = Panel),
-        border = if (focused) BorderStroke(3.dp, Mint) else BorderStroke(1.dp, Color(0xFF29434D)),
+        border = if (focused) BorderStroke(3.dp, Mint) else BorderStroke(1.dp, Color(0xFFD1D1D6)),
         elevation = CardDefaults.cardElevation(defaultElevation = if (focused) 7.dp else 1.dp)
     ) {
         CameraPreview(uri = entry.uri, modifier = Modifier.fillMaxWidth().height(104.dp))
