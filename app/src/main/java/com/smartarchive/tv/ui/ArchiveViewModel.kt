@@ -50,6 +50,7 @@ import com.smartarchive.tv.data.VideoScenePage
 import com.smartarchive.tv.data.VideoSceneProgress
 import com.smartarchive.tv.data.VideoSceneVideosPage
 import com.smartarchive.tv.processing.ArchiveScheduler
+import com.smartarchive.tv.processing.AppUpdater
 import com.smartarchive.tv.processing.ArrangePlanner
 import com.smartarchive.tv.processing.ArrangeScheduler
 import com.smartarchive.tv.processing.AutoBackupScheduler
@@ -96,6 +97,11 @@ data class ArchiveUiState(
     val autoBackupIntervalDays: Int = 7,
     val memoriesPending: Int = 0,
     val camerasPending: Int = 0,
+    val updatePhase: String = "idle",
+    val updateProgress: Int = 0,
+    val updateVersionName: String = "",
+    val updateMessage: String = "",
+    val updateReadyFile: String = "",
     val sensitiveUris: Set<String> = emptySet(),
     val favoriteUris: Set<String> = emptySet(),
     val duplicateCleanup: DuplicateCleanupState = DuplicateCleanupState(),
@@ -695,6 +701,75 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     suspend fun cameraMedia(camera: String, offset: Int): MediaPage = withContext(Dispatchers.IO) {
         database.cameraMediaPage(camera, offset)
+    }
+
+    fun checkForAppUpdate() {
+        if (_state.value.updatePhase == "checking" || _state.value.updatePhase == "downloading") return
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.value = _state.value.copy(updatePhase = "checking", updateMessage = "", updateReadyFile = "")
+            try {
+                val url = AppUpdater.storedUpdateUrl(getApplication())
+                val result = AppUpdater.checkForUpdate(getApplication(), url)
+                if (result.upToDate) {
+                    _state.value = _state.value.copy(
+                        updatePhase = "up_to_date",
+                        updateVersionName = result.versionName,
+                        updateMessage = "هم‌اکنون نسخهٔ ${AppUpdater.currentVersionName(getApplication())} نصب است"
+                    )
+                } else {
+                    _state.value = _state.value.copy(
+                        updatePhase = "available",
+                        updateVersionName = result.versionName,
+                        updateMessage = "نسخهٔ ${result.versionName} آمادهٔ نصب است"
+                    )
+                }            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    updatePhase = "error",
+                    updateMessage = error.message ?: "بررسی نسخهٔ جدید انجام نشد"
+                )
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val phase = _state.value.updatePhase
+        if (phase != "available" && phase != "error" && phase != "downloaded") return
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.value = _state.value.copy(updatePhase = "downloading", updateProgress = 0)
+            try {
+                val url = AppUpdater.storedUpdateUrl(getApplication())
+                val result = AppUpdater.checkForUpdate(getApplication(), url)
+                val apk = AppUpdater.downloadApk(
+                    getApplication(),
+                    result.apkUrl,
+                    result.sha256,
+                    result.versionCode
+                ) { percent ->
+                    _state.value = _state.value.copy(updateProgress = percent)
+                }
+                _state.value = _state.value.copy(
+                    updatePhase = "downloaded",
+                    updateReadyFile = apk.absolutePath,
+                    updateVersionName = result.versionName
+                )
+                AppUpdater.launchInstall(getApplication(), apk)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    updatePhase = "error",
+                    updateMessage = error.message ?: "دانلود نسخهٔ جدید انجام نشد"
+                )
+            }
+        }
+    }
+
+    fun setUpdateUrl(url: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.setUpdateUrl(url.trim())
+        }
     }
 
     private val _arrangeState = MutableStateFlow(ArrangeUiState())

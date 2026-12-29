@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,7 +54,13 @@ fun SettingsView(
     autoBackupIntervalDays: Int = 7,
     backupDestinationSet: Boolean = false,
     onSetAutoBackup: (Boolean) -> Unit = {},
-    onSetAutoBackupInterval: (Int) -> Unit = {}
+    onSetAutoBackupInterval: (Int) -> Unit = {},
+    updatePhase: String = "idle",
+    updateProgress: Int = 0,
+    updateVersionName: String = "",
+    updateMessage: String = "",
+    onCheckUpdate: () -> Unit = {},
+    onDownloadInstallUpdate: () -> Unit = {}
 ) {
     var showCollectionPicker by remember { mutableStateOf(false) }
     val selectedCollection = collections.firstOrNull { it.id == collectionId }
@@ -176,6 +183,74 @@ fun SettingsView(
                         "اول از بخش پشتیبان، مقصد پشتیبان را روی درایو انتخاب کن.",
                         color = Gold,
                         fontSize = 13.sp
+                    )
+                }
+            }
+        }
+
+        Surface(color = Panel, shape = RoundedCornerShape(12.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("به‌روزرسانی نرم‌افزار", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "بررسی نسخهٔ جدید از سرور و نصب مستقیم روی دستگاه — بدون انتقال دستی فایل نصبی.",
+                            color = Muted,
+                            fontSize = 14.sp
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            when (updatePhase) {
+                                "available", "downloaded" -> onDownloadInstallUpdate()
+                                else -> onCheckUpdate()
+                            }
+                        },
+                        enabled = updatePhase !in listOf("checking", "downloading"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (updatePhase == "available" || updatePhase == "downloaded") Mint else Raised,
+                            contentColor = Ink
+                        )
+                    ) {
+                        Text(
+                            when (updatePhase) {
+                                "checking" -> "در حال بررسی…"
+                                "downloading" -> "در حال دانلود… $updateProgress٪"
+                                "up_to_date" -> "به‌روز است"
+                                "available" -> "دانلود نسخهٔ $updateVersionName"
+                                "downloaded" -> "نصب نسخهٔ $updateVersionName"
+                                else -> "بررسی نسخهٔ جدید"
+                            }
+                        )
+                    }
+                }
+                if (updatePhase == "downloading") {
+                    LinearProgressIndicator(
+                        progress = { (updateProgress.toFloat() / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                        color = Mint,
+                        trackColor = Raised
+                    )
+                }
+                if (updateMessage.isNotBlank()) {
+                    Text(
+                        updateMessage,
+                        color = if (updatePhase == "error") Gold else Muted,
+                        fontSize = 13.sp
+                    )
+                }
+                if (updatePhase == "downloaded") {
+                    Text(
+                        "نسخهٔ جدید دانلود شد؛ دکمهٔ بالا دوباره نصب را اجرا می‌کند. سیستم‌عامل اجازهٔ نصب از این برنامه را می‌پرسد.",
+                        color = Muted,
+                        fontSize = 12.sp
                     )
                 }
             }

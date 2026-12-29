@@ -3502,6 +3502,23 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         )
     }
 
+    fun updateUrl(): String = readableDatabase.rawQuery(
+        "SELECT text_value FROM backup_settings WHERE setting_key='update_url'",
+        null
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) ?: "" else "" }
+
+    fun setUpdateUrl(url: String) {
+        writableDatabase.insertWithOnConflict(
+            "backup_settings",
+            null,
+            ContentValues().apply {
+                put("setting_key", "update_url")
+                put("text_value", url)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
     fun autoBackupEnabled(): Boolean = readableDatabase.rawQuery(
         "SELECT text_value FROM backup_settings WHERE setting_key='auto_backup_enabled'",
         null

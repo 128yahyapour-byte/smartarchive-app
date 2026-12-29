@@ -209,6 +209,8 @@ class MainActivity : ComponentActivity() {
                     onSetScreensaverCollection = viewModel::setScreensaverCollection,
                     onSetAutoBackup = viewModel::setAutoBackupEnabled,
                     onSetAutoBackupInterval = viewModel::setAutoBackupInterval,
+                    onCheckAppUpdate = viewModel::checkForAppUpdate,
+                    onDownloadInstallUpdate = viewModel::downloadAndInstallUpdate,
                     onToggleMediaSensitive = viewModel::toggleMediaSensitive,
                     onToggleMediaFavorite = viewModel::toggleMediaFavorite,
                     loadFavorites = viewModel::favoritesPage,

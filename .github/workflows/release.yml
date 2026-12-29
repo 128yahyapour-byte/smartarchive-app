@@ -1,0 +1,62 @@
+name: Build and Publish APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Prepare publish files
+        run: |
+          VERSION_CODE=$(grep -oE 'versionCode = [0-9]+' app/build.gradle.kts | grep -oE '[0-9]+' | head -1)
+          VERSION_NAME=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/' | head -1)
+          SHA256=$(sha256sum app/build/outputs/apk/debug/app-debug.apk | cut -d' ' -f1)
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/app.apk
+          printf '{"versionCode": %s, "versionName": "%s", "apk": "app.apk", "sha256": "%s"}\n' \
+            "$VERSION_CODE" "$VERSION_NAME" "$SHA256" > dist/version.json
+          cat dist/version.json
+
+      - name: Remove previous latest release
+        run: gh release delete latest --yes --cleanup-tag || true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish latest release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: آخرین نسخه
+          prerelease: true
+          make_latest: false
+          files: |
+            dist/app.apk
+
+      - name: Publish version.json and APK to GitHub Pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: dist
+          publish_branch: gh-pages
+          force_orphan: true
