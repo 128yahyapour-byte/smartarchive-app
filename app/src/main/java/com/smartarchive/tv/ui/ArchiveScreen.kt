@@ -108,6 +108,7 @@ import com.smartarchive.tv.data.RestoreProgress
 import com.smartarchive.tv.data.RestoreSessionSummary
 import com.smartarchive.tv.data.MemoryYear
 import com.smartarchive.tv.data.SearchCriteria
+import com.smartarchive.tv.data.SimilarGroupKey
 import com.smartarchive.tv.data.SearchMediaResult
 import com.smartarchive.tv.data.SearchOptions
 import com.smartarchive.tv.data.SimilarMediaGroup
@@ -249,6 +250,7 @@ fun ArchiveScreen(
     loadMemoryMedia: suspend (Int, Int) -> MediaPage,
     onOpenMemories: () -> Unit,
     onRefreshMemories: () -> Unit,
+    loadSimilarGroupKey: suspend (String) -> SimilarGroupKey?,
     arrangeState: ArrangeUiState,
     onBuildArrangePlan: (ArrangeRules) -> Unit,
     onDiscardArrangePlan: (Long) -> Unit,
@@ -275,6 +277,8 @@ fun ArchiveScreen(
     var showDashboard by remember { mutableStateOf(false) }
     var showFavorites by remember { mutableStateOf(false) }
     var showMemories by remember { mutableStateOf(false) }
+    var pendingSimilarKey by remember { mutableStateOf<SimilarGroupKey?>(null) }
+    val screenScope = rememberCoroutineScope()
     var slideshowSource by remember { mutableStateOf<SlideshowSource?>(null) }
     var currentPerson by remember { mutableStateOf<PersonCluster?>(null) }
     var currentCollection by remember { mutableStateOf<ArchiveCollection?>(null) }
@@ -711,7 +715,9 @@ fun ArchiveScreen(
                     onPrepareCleanup = onPrepareDuplicateCleanup,
                     onConfirmCleanup = onConfirmDuplicateCleanup,
                     onDismissCleanup = onDismissDuplicateCleanup,
-                    onOpen = { entry, positionMs -> openMedia(entry, positionMs) }
+                    onOpen = { entry, positionMs -> openMedia(entry, positionMs) },
+                    initialGroup = pendingSimilarKey,
+                    onInitialHandled = { pendingSimilarKey = null }
                 )
                 showBackup -> BackupView(
                     backup = backupState,
@@ -851,6 +857,8 @@ fun ArchiveScreen(
         val manualLabels by produceState<List<String>>(initialValue = emptyList(), entry.uri, manualTagRevision) {
             value = loadManualTags(entry.uri)
         }
+        var similarLookupBusy by remember(entry.uri) { mutableStateOf(false) }
+        var similarLookupMessage by remember(entry.uri) { mutableStateOf("") }
         MediaDetailDialog(
             entry = entry,
             collections = state.collections,
@@ -876,6 +884,29 @@ fun ArchiveScreen(
             onRemoveManualTag = { label ->
                 onRemoveManualTag(entry.uri, label)
                 manualTagRevision += 1
+            },
+            similarLookupBusy = similarLookupBusy,
+            similarLookupMessage = similarLookupMessage,
+            onFindSimilar = {
+                if (!similarLookupBusy) {
+                    similarLookupBusy = true
+                    similarLookupMessage = ""
+                    screenScope.launch {
+                        try {
+                            val key = loadSimilarGroupKey(entry.uri)
+                            if (key == null) {
+                                similarLookupMessage = "گروه مشابه‌ای برای این رسانه ثبت نشده است؛ پس از تحلیل دوباره امتحان کن."
+                            } else {
+                                pendingSimilarKey = key
+                                selectedMedia = null
+                                selectedMediaPositionMs = 0L
+                                showSimilarMedia = true
+                            }
+                        } finally {
+                            similarLookupBusy = false
+                        }
+                    }
+                }
             }
         )
     }
@@ -1160,12 +1191,15 @@ private fun MediaDetailDialog(
     sensitive: Boolean,
     favorite: Boolean,
     manualLabels: List<String>,
+    similarLookupBusy: Boolean,
+    similarLookupMessage: String,
     onDismiss: () -> Unit,
     onAddToCollection: () -> Unit,
     onToggleSensitive: (Boolean) -> Unit,
     onToggleFavorite: (Boolean) -> Unit,
     onAddManualTag: (String) -> Unit,
-    onRemoveManualTag: (String) -> Unit
+    onRemoveManualTag: (String) -> Unit,
+    onFindSimilar: () -> Unit
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -1238,6 +1272,12 @@ private fun MediaDetailDialog(
                                 color = Mint,
                                 fontSize = 13.sp
                             )
+                        }
+                        OutlinedButton(onClick = onFindSimilar, enabled = !similarLookupBusy) {
+                            Text(if (similarLookupBusy) "در حال بررسی…" else "موارد مشابه این رسانه")
+                        }
+                        if (similarLookupMessage.isNotBlank()) {
+                            Text(similarLookupMessage, color = Gold, fontSize = 13.sp)
                         }
                     }
                 }
@@ -2374,15 +2414,19 @@ private fun SimilarMediaView(
     onPrepareCleanup: (List<MediaEntry>, Uri) -> Unit,
     onConfirmCleanup: () -> Unit,
     onDismissCleanup: () -> Unit,
-    onOpen: (MediaEntry, Long) -> Unit
+    onOpen: (MediaEntry, Long) -> Unit,
+    initialGroup: SimilarGroupKey?,
+    onInitialHandled: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var groups by remember { mutableStateOf<List<SimilarMediaGroup>>(emptyList()) }
     var hasMore by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
     var deletionEligibility by remember { mutableStateOf<Map<String, DuplicateCleanupEligibility>>(emptyMap()) }
     var lastEligibilityRevision by remember { mutableStateOf<Int?>(null) }
+    var initialApplied by remember { mutableStateOf(false) }
     val groupEntries = groups.flatMap { it.items }
         .map { it.media }
         .distinctBy { it.uri }
@@ -2467,6 +2511,33 @@ private fun SimilarMediaView(
         } finally {
             loading = false
         }
+        val target = initialGroup
+        if (target != null && !initialApplied) {
+            initialApplied = true
+            loading = true
+            try {
+                var offset = groups.size
+                var guard = 0
+                while (hasMore && guard < 6) {
+                    val next = loadGroups(offset)
+                    offset += next.groups.size
+                    val loaded = (groups + next.groups).distinctBy { "${it.kind}-${it.id}" }
+                    groups = loaded
+                    selectedUris = preserveGroupSelection(loaded, selectedUris)
+                    hasMore = next.hasMore
+                    guard++
+                    if (loaded.any { it.kind == target.kind && it.id == target.id }) break
+                }
+                val found = groups.firstOrNull { it.kind == target.kind && it.id == target.id }
+                if (found != null) {
+                    groups = listOf(found) + groups.filterNot { it.kind == found.kind && it.id == found.id }
+                    listState.scrollToItem(0)
+                }
+                onInitialHandled()
+            } finally {
+                loading = false
+            }
+        }
     }
 
     fun loadMore() {
@@ -2528,6 +2599,7 @@ private fun SimilarMediaView(
                 Text("مورد تکراری یا مشابهی برای بازبینی پیدا نشد.", color = Muted, fontSize = 22.sp)
             }
             else -> LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxSize()

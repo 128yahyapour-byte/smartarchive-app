@@ -2047,6 +2047,25 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         Int.MAX_VALUE
     }
 
+    fun similarGroupKeyForMedia(mediaUri: String): SimilarGroupKey? {
+        val exact = readableDatabase.rawQuery(
+            """SELECT 'exact_photo' AS kind, 'exact:' || sm.exact_hash AS group_key
+                FROM similarity_media sm
+                WHERE sm.media_uri=? AND sm.complete=1 AND sm.exact_hash IS NOT NULL
+                  AND (SELECT COUNT(*) FROM similarity_media sm2
+                       WHERE sm2.complete=1 AND sm2.exact_hash=sm.exact_hash) > 1""",
+            arrayOf(mediaUri)
+        ).use { cursor -> if (cursor.moveToFirst()) SimilarGroupKey(cursor.getString(0), cursor.getString(1)) else null }
+        if (exact != null) return exact
+        return readableDatabase.rawQuery(
+            """SELECT g.group_type, CAST(g.id AS TEXT) FROM similarity_groups g
+                JOIN similarity_group_items gi ON gi.group_id=g.id
+                JOIN similarity_assets a ON a.asset_id=gi.asset_id
+                WHERE a.media_uri=? LIMIT 1""",
+            arrayOf(mediaUri)
+        ).use { cursor -> if (cursor.moveToFirst()) SimilarGroupKey(cursor.getString(0), cursor.getString(1)) else null }
+    }
+
     fun similarMediaGroupsPage(offset: Int = 0, limit: Int = 16): SimilarMediaGroupsPage {
         val safeLimit = limit.coerceAtLeast(1)
         val groupRows = readableDatabase.rawQuery(

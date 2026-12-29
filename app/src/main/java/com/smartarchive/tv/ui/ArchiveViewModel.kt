@@ -40,6 +40,7 @@ import com.smartarchive.tv.data.SearchCriteria
 import com.smartarchive.tv.data.SearchMediaResult
 import com.smartarchive.tv.data.SearchOptions
 import com.smartarchive.tv.data.SimilarMediaGroupsPage
+import com.smartarchive.tv.data.SimilarGroupKey
 import com.smartarchive.tv.data.SimilarityProgress
 import com.smartarchive.tv.data.SlideshowPage
 import com.smartarchive.tv.data.SlideshowSource
@@ -334,6 +335,10 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     suspend fun similarMediaGroups(offset: Int): SimilarMediaGroupsPage = withContext(Dispatchers.IO) {
         database.similarMediaGroupsPage(offset)
+    }
+
+    suspend fun similarGroupKeyFor(mediaUri: String): SimilarGroupKey? = withContext(Dispatchers.IO) {
+        database.similarGroupKeyForMedia(mediaUri)
     }
 
     suspend fun checkDuplicateCleanupEligibility(

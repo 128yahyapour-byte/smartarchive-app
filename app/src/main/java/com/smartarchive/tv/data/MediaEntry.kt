@@ -190,6 +190,11 @@ data class MemoryYearPage(
     val hasMore: Boolean
 )
 
+data class SimilarGroupKey(
+    val kind: String,
+    val id: String
+)
+
 data class SimilaritySceneTask(
     val sceneId: Long,
     val mediaUri: String,

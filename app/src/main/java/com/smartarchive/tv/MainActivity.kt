@@ -219,6 +219,7 @@ class MainActivity : ComponentActivity() {
                     loadMemoryMedia = viewModel::memoryMedia,
                     onOpenMemories = viewModel::startMemoriesScan,
                     onRefreshMemories = viewModel::refreshMemoriesProgress,
+                    loadSimilarGroupKey = viewModel::similarGroupKeyFor,
                     arrangeState = viewModel.arrangeState.collectAsState().value,
                     onBuildArrangePlan = viewModel::buildArrangePlan,
                     onDiscardArrangePlan = viewModel::discardArrangePlan,
