@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smartarchive.tv.data.CleanupFileStatusPage
+import com.smartarchive.tv.data.CleanupFileStatusRow
 import com.smartarchive.tv.data.CleanupRunRow
 import com.smartarchive.tv.data.CleanupRunsPage
 import kotlinx.coroutines.launch
