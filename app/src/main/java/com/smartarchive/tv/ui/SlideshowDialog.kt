@@ -3,6 +3,9 @@ package com.smartarchive.tv.ui
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Size
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -75,6 +78,7 @@ internal fun SlideshowDialog(
     var intervalSeconds by remember(source.key) { mutableStateOf(10) }
     var randomOrder by remember(source.key) { mutableStateOf(false) }
     var isPlaying by remember(source.key) { mutableStateOf(false) }
+    var fadeEnabled by remember(source.key) { mutableStateOf(true) }
     var loading by remember(source.key) { mutableStateOf(true) }
     var resumeAvailable by remember(source.key) { mutableStateOf(false) }
     var initialized by remember(source.key) { mutableStateOf(false) }
@@ -196,7 +200,13 @@ internal fun SlideshowDialog(
                             play = isPlaying,
                             onEnded = { scope.launch { loadAt(currentPosition + 1) } }
                         )
-                        else -> SlideshowImage(currentEntry!!)
+                        else -> Crossfade(
+                            targetState = currentEntry!!,
+                            animationSpec = if (fadeEnabled) tween(durationMillis = FADE_MS) else snap(),
+                            label = "slideshow-fade"
+                        ) { slideEntry ->
+                            SlideshowImage(slideEntry)
+                        }
                     }
                 }
 
@@ -293,6 +303,10 @@ internal fun SlideshowDialog(
                         enabled = initialized && !loading,
                         modifier = Modifier.height(52.dp)
                     ) { Text(if (randomOrder) "ترتیب: تصادفی" else "ترتیب: تاریخی") }
+                    OutlinedButton(
+                        onClick = { fadeEnabled = !fadeEnabled },
+                        modifier = Modifier.height(52.dp)
+                    ) { Text(if (fadeEnabled) "محو: روشن" else "محو: خاموش") }
                 }
             }
         }
@@ -376,6 +390,8 @@ private fun SlideshowImage(entry: MediaEntry) {
         }
     }
 }
+
+private const val FADE_MS = 500
 
 private fun sourceLabel(source: SlideshowSource): String = when (source.kind) {
     "collection" -> "مجموعه"
