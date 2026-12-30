@@ -63,9 +63,15 @@ object AppUpdater {
     }
 
     fun checkForUpdate(context: Context, updateUrl: String): CheckResult {
-        val json = fetchText(updateUrl)
-            ?: fetchText(FALLBACK_UPDATE_URL)
-            ?: throw IOException("دسترسی به سرور به‌روزرسانی انجام نشد")
+        val primary = runCatching { readManifest(context, updateUrl) }.getOrNull()
+        if (updateUrl != DEFAULT_UPDATE_URL && primary != null) return primary
+        val backup = runCatching { readManifest(context, FALLBACK_UPDATE_URL) }.getOrNull()
+        return listOfNotNull(primary, backup).maxByOrNull { it.versionCode }
+            ?: throw IOException("دریافت اطلاعات معتبر نسخه از سرور انجام نشد")
+    }
+
+    private fun readManifest(context: Context, updateUrl: String): CheckResult {
+        val json = fetchText(updateUrl) ?: throw IOException("سرور در دسترس نیست")
         val root = JSONObject(json)
         val versionCode = root.optInt("versionCode", 0)
         val versionName = root.optString("versionName", "")
@@ -79,7 +85,9 @@ object AppUpdater {
                 }
                 .map { resolveUrl(updateUrl, it) }
         } ?: emptyList()
-        if (versionCode <= 0) throw IOException("فایل version.json نامعتبر است")
+        if (versionCode <= 0 || versionName.isBlank() || !sha256.matches(Regex("[a-fA-F0-9]{64}"))) {
+            throw IOException("فایل version.json نامعتبر است")
+        }
         val current = currentVersionCode(context)
         return CheckResult(
             upToDate = versionCode <= current,
@@ -118,7 +126,8 @@ object AppUpdater {
                             )
                         }
                         val total = connection.contentLengthLong
-                        if (total > 0) expected += total
+                        expected = total
+                        copied = 0L
                         connection.inputStream.use { input ->
                             val buffer = ByteArray(64 * 1024)
                             while (true) {
@@ -128,7 +137,7 @@ object AppUpdater {
                                 digest.update(buffer, 0, read)
                                 copied += read
                                 if (expected > 0) {
-                                    onProgress(((copied * 100) / expected).toInt().coerceIn(0, 100))
+                                    onProgress(((index * 100L + copied * 100 / expected) / urls.size).toInt().coerceIn(0, 99))
                                 }
                             }
                         }
@@ -143,6 +152,7 @@ object AppUpdater {
             if (sha256.isNotBlank() && !actual.equals(sha256, ignoreCase = true)) {
                 throw IOException("بررسی هش نسخهٔ دانلودشده ناموفق بود")
             }
+            onProgress(100)
             return target
         } catch (error: Exception) {
             target.delete()

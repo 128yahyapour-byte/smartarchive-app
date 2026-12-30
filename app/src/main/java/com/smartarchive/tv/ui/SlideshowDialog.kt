@@ -364,7 +364,7 @@ private fun SlideshowImage(entry: MediaEntry) {
             try {
                 context.contentResolver.loadThumbnail(
                     Uri.parse(entry.uri),
-                    Size(1920, 1080),
+                    Size(1280, 720),
                     null
                 )
             } catch (exception: CancellationException) {
@@ -374,9 +374,7 @@ private fun SlideshowImage(entry: MediaEntry) {
             }
         }
     }
-    DisposableEffect(bitmap) {
-        onDispose { bitmap?.takeIf { !it.isRecycled }?.recycle() }
-    }
+    // Compose may still draw either frame during a fade. Let GC reclaim it.
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
         if (bitmap != null) {
             Image(

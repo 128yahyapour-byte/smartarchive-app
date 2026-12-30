@@ -40,7 +40,8 @@ class ScreensaverDream : DreamService() {
         loader.shutdownNow()
         database?.close()
         database = null
-        currentBitmap?.takeIf { !it.isRecycled }?.recycle()
+        image?.setImageDrawable(null)
+        image = null
         currentBitmap = null
         super.onDetachedFromWindow()
     }
@@ -69,6 +70,7 @@ class ScreensaverDream : DreamService() {
                 null
             }
             mainHandler.post {
+                if (image !== currentImage || database !== db) return@post
                 if (bitmap == null) {
                     // این فایل قابل خواندن نیست؛ از فهرست حذف و فایل بعدی را نشان بده.
                     playlist = playlist - uri
@@ -76,9 +78,7 @@ class ScreensaverDream : DreamService() {
                 } else {
                     currentImage.setImageBitmap(bitmap)
                     currentImage.imageAlpha = IMAGE_ALPHA
-                    val previous = currentBitmap
                     currentBitmap = bitmap
-                    previous?.takeIf { !it.isRecycled }?.recycle()
                     mainHandler.removeCallbacks(advance)
                     mainHandler.postDelayed(advance, INTERVAL_MS)
                 }

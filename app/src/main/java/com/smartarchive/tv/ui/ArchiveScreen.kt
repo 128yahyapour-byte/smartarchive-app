@@ -326,9 +326,13 @@ fun ArchiveScreen(
         showArrange = false
         showCleanupHistory = false
         showDashboard = false
+        showFavorites = false
+        showMemories = false
+        showCameras = false
         currentPerson = null
         currentCollection = null
         when (section) {
+            "settings" -> showSettings = true
             "scenes" -> showVideoScenes = true
             "similar" -> showSimilarMedia = true
             "arrange" -> showArrange = true
@@ -338,7 +342,27 @@ fun ArchiveScreen(
         }
     }
 
+    var dismissedVersion by remember { mutableStateOf("") }
+    if (state.updatePhase == "available" && !showSettings && slideshowSource == null &&
+        dismissedVersion != state.updateVersionName) {
+        AlertDialog(
+            onDismissRequest = { dismissedVersion = state.updateVersionName },
+            title = { Text("به‌روزرسانی آرشیو") },
+            text = { Text(state.updateMessage) },
+            confirmButton = {
+                TextButton(onClick = {
+                    dismissedVersion = state.updateVersionName
+                    navigateToSection("settings")
+                    onDownloadInstallUpdate()
+                }) { Text("دانلود و نصب") }
+            },
+            dismissButton = {
+                TextButton(onClick = { dismissedVersion = state.updateVersionName }) { Text("بعداً") }
+            }
+        )
+    }
     LaunchedEffect(Unit) {
+        if (state.updatePhase == "idle") onCheckAppUpdate()
         delay(250)
         runCatching { firstActionFocus.requestFocus() }
     }

@@ -541,7 +541,11 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         randomOrder: Boolean
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            database.saveSlideshowState(sourceKey, currentPosition, mediaUri, intervalSeconds, randomOrder)
+            try {
+                database.saveSlideshowState(sourceKey, currentPosition, mediaUri, intervalSeconds, randomOrder)
+            } catch (error: android.database.sqlite.SQLiteException) {
+                android.util.Log.w("Slideshow", "Could not save playback position", error)
+            }
         }
     }
 
@@ -760,6 +764,9 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val url = AppUpdater.storedUpdateUrl(getApplication())
                 val result = AppUpdater.checkForUpdate(getApplication(), url)
+                if (result.upToDate || result.versionName != _state.value.updateVersionName) {
+                    throw java.io.IOException("نسخهٔ سرور تغییر کرد؛ دوباره بررسی کنید")
+                }
                 val downloadUrls = result.partUrls.ifEmpty { listOf(result.apkUrl) }
                 val apk = AppUpdater.downloadApk(
                     getApplication(),
