@@ -48,7 +48,11 @@ jobs:
           mkdir -p dist
           "$bt/apksigner" sign --key "$key" --cert "$cert" --out dist/app.apk app/build/outputs/apk/release/app-release-unsigned.apk
           "$bt/apksigner" verify --print-certs dist/app.apk
-          expected=$(openssl x509 -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          if openssl x509 -in "$cert" -noout -fingerprint -sha256 >/dev/null 2>&1; then
+            expected=$(openssl x509 -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          else
+            expected=$(openssl x509 -inform DER -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          fi
           actual=$("$bt/apksigner" verify --print-certs dist/app.apk | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')
           test -n "$expected"
           test "$actual" = "$expected"
