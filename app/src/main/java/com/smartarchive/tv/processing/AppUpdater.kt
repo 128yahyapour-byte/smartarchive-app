@@ -123,6 +123,7 @@ object AppUpdater {
                 urls.forEachIndexed { index, url ->
                     val connection = openHttpsConnection(url)
                     var copied = 0L
+                    var expectedLength = -1L
                     try {
                         val responseCode = connection.responseCode
                         if (!connection.url.protocol.equals("https", ignoreCase = true)) {
@@ -133,8 +134,8 @@ object AppUpdater {
                                 "دانلود نسخهٔ جدید انجام نشد (کد $responseCode)"
                             )
                         }
-                        val expected = connection.contentLengthLong
-                        if (expected > MAX_APK_BYTES || totalCopied + expected > MAX_APK_BYTES) {
+                        expectedLength = connection.contentLengthLong
+                        if (expectedLength > MAX_APK_BYTES || totalCopied + expectedLength > MAX_APK_BYTES) {
                             throw IOException("حجم فایل نصب از حد مجاز بیشتر است")
                         }
 
@@ -151,9 +152,9 @@ object AppUpdater {
                                 output.write(buffer, 0, read)
                                 digest.update(buffer, 0, read)
                                 copied += read
-                                if (expected > 0) {
+                                if (expectedLength > 0) {
                                     onProgress(
-                                        ((index * 100L + copied * 100 / expected) / urls.size)
+                                        ((index * 100L + copied * 100 / expectedLength) / urls.size)
                                             .toInt().coerceIn(0, 99)
                                     )
                                 }
@@ -163,10 +164,10 @@ object AppUpdater {
                         connection.disconnect()
                     }
                     if (copied == 0L) throw IOException("بخش دانلودشده خالی است")
-                    if (connection.contentLengthLong > 0 && copied != connection.contentLengthLong) {
+                    if (expectedLength > 0 && copied != expectedLength) {
                         throw IOException("دانلود فایل کامل نشده است")
                     }
-                    if (connection.contentLengthLong <= 0) {
+                    if (expectedLength <= 0) {
                         onProgress(((index + 1) * 100) / urls.size)
                     }
                 }
@@ -206,22 +207,25 @@ object AppUpdater {
             if (!connection.url.protocol.equals("https", ignoreCase = true)) {
                 throw IOException("تغییر مسیر ناامن برای دریافت اطلاعات نسخه رد شد")
             }
-            if (responseCode !in 200..299) return null
-            connection.inputStream.use { input ->
-                val output = ByteArrayOutputStream()
-                val buffer = ByteArray(8 * 1024)
-                var total = 0L
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    if (read == 0) continue
-                    total += read
-                    if (total > MAX_MANIFEST_BYTES) {
-                        throw IOException("فایل اطلاعات نسخه بیش از حد بزرگ است")
+            if (responseCode !in 200..299) {
+                null
+            } else {
+                connection.inputStream.use { input ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(8 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        total += read
+                        if (total > MAX_MANIFEST_BYTES) {
+                            throw IOException("فایل اطلاعات نسخه بیش از حد بزرگ است")
+                        }
+                        output.write(buffer, 0, read)
                     }
-                    output.write(buffer, 0, read)
+                    output.toString(Charsets.UTF_8.name())
                 }
-                output.toString(Charsets.UTF_8.name())
             }
         } finally {
             connection.disconnect()
