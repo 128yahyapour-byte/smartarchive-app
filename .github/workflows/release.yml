@@ -32,10 +32,10 @@ jobs:
           VERSION_CODE=$(grep -oE 'versionCode = [0-9]+' app/build.gradle.kts | grep -oE '[0-9]+' | head -1)
           VERSION_NAME=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/' | head -1)
           SHA256=$(sha256sum app/build/outputs/apk/debug/app-debug.apk | cut -d' ' -f1)
+          APK_URL="https://github.com/${{ github.repository }}/releases/download/latest/app.apk"
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/app.apk
-          printf '{"versionCode": %s, "versionName": "%s", "apk": "app.apk", "sha256": "%s"}\n' \
-            "$VERSION_CODE" "$VERSION_NAME" "$SHA256" > dist/version.json
+          printf '{"versionCode": %s, "versionName": "%s", "apk": "%s", "sha256": "%s"}\n' \
+            "$VERSION_CODE" "$VERSION_NAME" "$APK_URL" "$SHA256" > dist/version.json
           cat dist/version.json
 
       - name: Remove previous latest release
@@ -48,12 +48,10 @@ jobs:
         with:
           tag_name: latest
           name: آخرین نسخه
-          prerelease: true
-          make_latest: false
           files: |
-            dist/app.apk
+            app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Publish version.json and APK to GitHub Pages
+      - name: Publish version.json to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
