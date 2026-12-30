@@ -6,23 +6,37 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.smartarchive.tv.ui.ArchiveScreen
 import com.smartarchive.tv.ui.ArchiveViewModel
 import com.smartarchive.tv.ui.SmartArchiveTheme
 import kotlinx.coroutines.delay
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val viewModel: ArchiveViewModel by viewModels {
@@ -30,6 +44,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installCrashLogger()
         super.onCreate(savedInstanceState)
         setContent {
             SmartArchiveTheme {
@@ -119,6 +134,58 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // If the device has no file picker (or refuses to open it), fail with a
+                // message instead of closing the whole application.
+                fun launchTreePicker(launcher: ActivityResultLauncher<Uri?>) {
+                    try {
+                        launcher.launch(null)
+                    } catch (error: Exception) {
+                        Toast.makeText(
+                            context,
+                            "انتخابگر فایل روی این دستگاه در دسترس نیست (${error.javaClass.simpleName})",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+
+                // If a previous run of the app crashed, show the recorded report so the
+                // cause can be found on a TV box where no logcat is available.
+                var crashReportShown by remember { mutableStateOf(false) }
+                val crashReport = remember {
+                    runCatching {
+                        val file = File(context.filesDir, "crash-log.txt")
+                        if (file.isFile && file.length() > 0) {
+                            file.readText().take(3_500)
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+                }
+                if (crashReport != null && !crashReportShown) {
+                    AlertDialog(
+                        onDismissRequest = { crashReportShown = true },
+                        title = { Text("خطای غیرمنتظره در اجرای پیشین") },
+                        text = {
+                            Text(
+                                crashReport,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                runCatching {
+                                    File(context.filesDir, "crash-log.txt").delete()
+                                }
+                                crashReportShown = true
+                            }) { Text("پاک کردن گزارش") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { crashReportShown = true }) { Text("بستن") }
+                        }
+                    )
+                }
+
                 LaunchedEffect(Unit) {
                     viewModel.resumeConfiguredSources()
                     while (true) {
@@ -134,7 +201,7 @@ class MainActivity : ComponentActivity() {
                     onRequestMediaPermission = {
                         mediaPermissionLauncher.launch(mediaPermissions())
                     },
-                    onChooseFolder = { folderLauncher.launch(null) },
+                    onChooseFolder = { launchTreePicker(folderLauncher) },
                     onStartIndexing = { viewModel.startMediaStoreIndexing() },
                     onCreateCollection = viewModel::createCollection,
                     onAddToCollection = viewModel::addToCollection,
@@ -166,7 +233,7 @@ class MainActivity : ComponentActivity() {
                     checkDuplicateCleanupEligibility = viewModel::checkDuplicateCleanupEligibility,
                     onPickDuplicateBackupDestination = { onPicked ->
                         duplicateCleanupDestPending.value = onPicked
-                        duplicateCleanupDestLauncher.launch(null)
+                        launchTreePicker(duplicateCleanupDestLauncher)
                     },
                     onPrepareDuplicateCleanup = viewModel::prepareDuplicateCleanup,
                     onConfirmDuplicateCleanup = viewModel::confirmDuplicateCleanup,
@@ -181,18 +248,18 @@ class MainActivity : ComponentActivity() {
                     restoreProgress = state.restoreProgress,
                     restoreMessage = state.restoreMessage,
                     backupVerification = state.backupVerification,
-                    onPickBackupDestination = { backupDestLauncher.launch(null) },
+                    onPickBackupDestination = { launchTreePicker(backupDestLauncher) },
                     onStartBackup = viewModel::startBackup,
                     onCancelBackup = viewModel::cancelBackup,
                     onClearBackupSelection = viewModel::clearBackupSelection,
                     onToggleBackupSelection = viewModel::toggleBackupSelection,
                     loadBackupSelectionPage = viewModel::backupSelectionPage,
-                    onPickRestoreSource = { restoreSourceLauncher.launch(null) },
+                    onPickRestoreSource = { launchTreePicker(restoreSourceLauncher) },
                     onPickRestoreSession = viewModel::selectRestoreSession,
                     onDismissRestoreSessions = viewModel::dismissRestoreSessions,
                     onPickRestoreDestination = { onPicked ->
                         restoreDestPending.value = onPicked
-                        restoreDestLauncher.launch(null)
+                        launchTreePicker(restoreDestLauncher)
                     },
                     onRestore = viewModel::restoreFiles,
                     onVerifyBackup = viewModel::verifyBackup,
@@ -248,6 +315,29 @@ class MainActivity : ComponentActivity() {
         viewModel.invalidateDuplicateCleanupEligibility()
     }
 
+    /**
+     * ثبت گزارش هر توقف غیرمنتظره در حافظهٔ داخلی برنامه؛ در دستگاه‌های TV که
+     * دسترسی به logcat ندارند، گزارش در اجرای بعدی داخل برنامه نمایش داده می‌شود.
+     */
+    private fun installCrashLogger() {
+        if (crashLoggerInstalled) return
+        crashLoggerInstalled = true
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                val file = File(filesDir, "crash-log.txt")
+                if (file.length() > 8_000) file.delete()
+                val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+                    .format(Date())
+                file.appendText(
+                    "\n==== $timestamp | thread=${thread.name}\n" +
+                        Log.getStackTraceString(error)
+                )
+            }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
     private fun mediaPermissions(): Array<String> = when {
         Build.VERSION.SDK_INT >= 34 -> arrayOf(
             Manifest.permission.ACCESS_MEDIA_LOCATION,
@@ -273,5 +363,9 @@ class MainActivity : ComponentActivity() {
         Build.VERSION.SDK_INT >= 33 -> ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
         else -> ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private companion object {
+        private var crashLoggerInstalled = false
     }
 }

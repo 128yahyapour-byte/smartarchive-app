@@ -308,13 +308,17 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     fun addFolder(treeUri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
-            val treeId = DocumentsContract.getTreeDocumentId(treeUri)
-            val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeId)
-            val label = treeId.substringAfterLast(':').ifBlank { "پوشهٔ انتخاب‌شده" }
-            database.addFolderSource(treeUri.toString(), label, rootUri.toString())
-            invalidateDuplicateCleanupEligibility()
-            ArchiveScheduler.schedule(getApplication())
-            refresh()
+            // خطا در افزودن منبع نباید کل برنامه را ببندد.
+            try {
+                val treeId = DocumentsContract.getTreeDocumentId(treeUri)
+                val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeId)
+                val label = treeId.substringAfterLast(':').ifBlank { "پوشهٔ انتخاب‌شده" }
+                database.addFolderSource(treeUri.toString(), label, rootUri.toString())
+                invalidateDuplicateCleanupEligibility()
+                ArchiveScheduler.schedule(getApplication())
+                refresh()
+            } catch (_: Exception) {
+            }
         }
     }
 
