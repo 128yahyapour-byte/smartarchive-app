@@ -3539,7 +3539,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     fun autoBackupIntervalDays(): Int = readableDatabase.rawQuery(
         "SELECT text_value FROM backup_settings WHERE setting_key='auto_backup_interval_days'",
         null
-    ).use { cursor -> cursor.moveToFirst()?.let { it.getString(0).toIntOrNull() } ?: 7 }
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0)?.toIntOrNull() ?: 7 else 7 }
 
     fun setAutoBackupIntervalDays(days: Int) {
         writableDatabase.insertWithOnConflict(
@@ -4234,6 +4234,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         private const val FACE_MATCH_IOU = 0.18f
         private const val CANDIDATE_LIMIT = 12
         private const val EXEMPLAR_LIMIT = 64
+        private const val SIMILARITY_HAMMING_THRESHOLD = 7
+        private const val SIMILARITY_BAND_COUNT = 16
         private const val GEOMETRY_DIMENSIONS = 6
     }
 }

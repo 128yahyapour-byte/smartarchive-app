@@ -23,7 +23,7 @@ class ScreensaverDream : DreamService() {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         isInteractive = false
-        fullscreen = true
+        setFullscreen(true)
         setContentView(R.layout.dream_slideshow)
         image = findViewById(R.id.dream_image)
         database = ArchiveDatabase(this)

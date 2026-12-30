@@ -6,6 +6,7 @@ import android.provider.DocumentsContract
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.smartarchive.tv.data.ArchiveDatabase
+import com.smartarchive.tv.data.ArrangeMoveItem
 import java.io.IOException
 
 /**
