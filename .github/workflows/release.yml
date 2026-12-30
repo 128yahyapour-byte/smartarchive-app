@@ -1,84 +1,45 @@
 name: Build and Publish APK
-
 on:
   push:
     branches: [main]
   workflow_dispatch:
-
 permissions:
   contents: write
-  pages: write
-
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
-
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
-
-      - name: Prepare stable signing key
+      - run: gradle testReleaseUnitTest assembleRelease --no-daemon
+      - name: Sign with private release key only
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          mkdir -p signing
-          if gh release view signing-key >/dev/null 2>&1; then
-            gh release download signing-key --pattern signing.jks --dir signing
-          else
-            keytool -genkeypair -keystore signing/signing.jks -alias smartarchive \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass smartarchive2026 -keypass smartarchive2026 \
-              -dname "CN=Smart Archive TV, O=Smart Archive, C=IR"
-            gh release create signing-key signing/signing.jks \
-              --title "کلید امضای ثابت برنامه" \
-              --notes "کلید امضا برای همهٔ نسخه‌ها؛ تا به‌روزرسانی درون‌برنامه‌ای روی دستگاه نصب شود."
-          fi
-          test -f signing/signing.jks
-
-      - name: Sign APK
-        run: |
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
-          echo "build-tools: $BT"
-          mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/app.unsigned.apk
-          zip -q -d dist/app.unsigned.apk 'META-INF/*.RSA' 'META-INF/*.SF' 'META-INF/*.DSA' 'META-INF/*.EC' || true
-          "$BT/zipalign" -p -f 4 dist/app.unsigned.apk dist/app.aligned.apk
-          "$BT/apksigner" sign \
-            --ks signing/signing.jks \
-            --ks-key-alias smartarchive \
-            --ks-pass pass:smartarchive2026 \
-            --key-pass pass:smartarchive2026 \
-            --out dist/app.apk dist/app.aligned.apk
-          "$BT/apksigner" verify --print-certs dist/app.apk
-
-      - name: Prepare publish files
-        run: |
-          VERSION_CODE=$(grep -oE 'versionCode = [0-9]+' app/build.gradle.kts | grep -oE '[0-9]+' | head -1)
-          VERSION_NAME=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/' | head -1)
-          SHA256=$(sha256sum dist/app.apk | cut -d' ' -f1)
-          APK_URL="https://github.com/${{ github.repository }}/releases/download/latest/app.apk"
-          printf '{"versionCode": %s, "versionName": "%s", "apk": "%s", "sha256": "%s"}\n' \
-            "$VERSION_CODE" "$VERSION_NAME" "$APK_URL" "$SHA256" > dist/version.json
-          cat dist/version.json
-
-      - name: Remove previous latest release
-        run: gh release delete latest --yes --cleanup-tag || true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Publish latest release
-        uses: softprops/action-gh-release@v2
+          set -euo pipefail
+          : "${KEYSTORE:?Configure a new private signing key}"
+          umask 077
+          key="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE" | base64 -d > "$key"
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          mkdir dist
+          "$bt/apksigner" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out dist/app.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$bt/apksigner" verify --print-certs dist/app.apk
+          code=$(awk '/versionCode =/{print $3;exit}' app/build.gradle.kts)
+          name=$(awk -F'"' '/versionName =/{print $2;exit}' app/build.gradle.kts)
+          hash=$(sha256sum dist/app.apk | cut -d' ' -f1)
+          printf '{"versionCode":%s,"versionName":"%s","apk":"https://github.com/%s/releases/download/latest/app.apk","sha256":"%s"}\n' "$code" "$name" "$GITHUB_REPOSITORY" "$hash" > dist/version.json
+      - uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: آخرین نسخه

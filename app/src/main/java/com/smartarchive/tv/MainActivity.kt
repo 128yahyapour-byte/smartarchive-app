@@ -134,12 +134,31 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // If the device has no file picker (or refuses to open it), fail with a
-                // message instead of closing the whole application.
+                var offerMediaScan by remember { mutableStateOf(false) }
+                if (offerMediaScan) {
+                    AlertDialog(
+                        onDismissRequest = { offerMediaScan = false },
+                        title = { Text("انتخاب پوشه در دسترس نیست") },
+                        text = { Text("به‌جای انتخاب یک پوشه، همهٔ عکس‌ها و ویدیوهای مجاز حافظه و USB را که اندروید شناسایی کرده اسکن کنیم؟ فایل‌ها تغییر نمی‌کنند.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                offerMediaScan = false
+                                if (hasMediaReadPermission()) viewModel.startMediaStoreIndexing()
+                                else runCatching { mediaPermissionLauncher.launch(mediaPermissions()) }
+                                    .onFailure { Toast.makeText(context, "از تنظیمات دستگاه، دسترسی عکس و ویدیو را فعال کنید", Toast.LENGTH_LONG).show() }
+                            }) { Text("اسکن رسانه‌ها") }
+                        },
+                        dismissButton = { TextButton(onClick = { offerMediaScan = false }) { Text("لغو") } }
+                    )
+                }
                 fun launchTreePicker(launcher: ActivityResultLauncher<Uri?>) {
                     try {
                         launcher.launch(null)
                     } catch (error: Exception) {
+                        if (launcher === folderLauncher) {
+                            offerMediaScan = true
+                            return
+                        }
                         Toast.makeText(
                             context,
                             "انتخابگر فایل روی این دستگاه در دسترس نیست (${error.javaClass.simpleName})",
