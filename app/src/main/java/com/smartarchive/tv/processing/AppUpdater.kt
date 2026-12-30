@@ -18,7 +18,8 @@ import java.security.MessageDigest
  */
 object AppUpdater {
     /** مسیر پیش‌فرض version.json (در تنظیمات قابل تغییر است). */
-    const val DEFAULT_UPDATE_URL = "https://128yahyapour-byte.github.io/smartarchive-app/version.json"
+    const val DEFAULT_UPDATE_URL =
+        "https://github.com/128yahyapour-byte/smartarchive-app/releases/latest/download/version.json"
 
     data class CheckResult(
         val upToDate: Boolean,
