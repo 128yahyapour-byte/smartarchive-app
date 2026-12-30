@@ -741,9 +741,10 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val url = AppUpdater.storedUpdateUrl(getApplication())
                 val result = AppUpdater.checkForUpdate(getApplication(), url)
+                val downloadUrls = result.partUrls.ifEmpty { listOf(result.apkUrl) }
                 val apk = AppUpdater.downloadApk(
                     getApplication(),
-                    result.apkUrl,
+                    downloadUrls,
                     result.sha256,
                     result.versionCode
                 ) { percent ->
