@@ -1613,6 +1613,28 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         return ArchiveCounts(mediaCount, pendingAnalysis, pendingDirs + pendingStore)
     }
 
+    /** شمار رسانه‌ها و صف تحلیل هر منبع (دستگاه یا هر پوشهٔ USB) برای نمایش در رابط. */
+    fun sourceProgress(): List<SourceProgressRow> = readableDatabase.rawQuery(
+        """SELECT source, COUNT(*),
+            SUM(CASE WHEN analyzed=0 OR faces_indexed=0
+                OR face_embedding_model<>$FACE_EMBEDDING_MODEL_VERSION
+                OR label_model<>$VISUAL_LABEL_MODEL_VERSION THEN 1 ELSE 0 END)
+            FROM media GROUP BY source ORDER BY COUNT(*) DESC""",
+        null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(SourceProgressRow("", cursor.getString(0), cursor.getInt(1), cursor.getInt(2)))
+            }
+        }
+    }
+
+    /** منبعی که فهرست‌سازی آن در جریان است (اولین پوشهٔ فهرست‌نشده). */
+    fun nextUnscannedSource(): String? = readableDatabase.rawQuery(
+        "SELECT source_uri FROM scan_dirs WHERE scanned=0 LIMIT 1",
+        null
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+
     fun hasPendingWork(): Boolean {
         val counts = counts()
         val pendingScenes = !isVideoSceneProcessingPaused() && scalar(

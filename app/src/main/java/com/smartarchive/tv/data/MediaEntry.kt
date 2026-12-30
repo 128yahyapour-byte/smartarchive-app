@@ -32,6 +32,13 @@ data class ArchiveCounts(
     val pendingScan: Int
 )
 
+data class SourceProgressRow(
+    val label: String,
+    val sourceUri: String,
+    val mediaCount: Int,
+    val pendingCount: Int
+)
+
 data class MediaPage(
     val entries: List<MediaEntry>,
     val hasMore: Boolean

@@ -43,6 +43,7 @@ import com.smartarchive.tv.data.SearchOptions
 import com.smartarchive.tv.data.SimilarMediaGroupsPage
 import com.smartarchive.tv.data.SimilarGroupKey
 import com.smartarchive.tv.data.SimilarityProgress
+import com.smartarchive.tv.data.SourceProgressRow
 import com.smartarchive.tv.data.SlideshowPage
 import com.smartarchive.tv.data.SlideshowSource
 import com.smartarchive.tv.data.SlideshowState
@@ -107,6 +108,8 @@ data class ArchiveUiState(
     val duplicateCleanup: DuplicateCleanupState = DuplicateCleanupState(),
     val duplicateEligibilityRevision: Int = 0,
     val treeSources: List<Pair<String, String>> = emptyList(),
+    val sourceProgress: List<SourceProgressRow> = emptyList(),
+    val scanningSourceLabel: String = "",
     val dashboardDrives: List<DriveSpaceRow> = emptyList(),
     val lastBackupAt: Long = 0,
     val lastVerifyAt: Long = 0,
@@ -155,6 +158,16 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             val counts = database.counts()
+            val sourceProgress = database.sourceProgress().map { row ->
+                row.copy(label = sourceLabelOf(row.sourceUri, treeSources))
+            }
+            val scanningSourceLabel = when {
+                counts.pendingScan <= 0 -> ""
+                else -> {
+                    val scanningUri = database.nextUnscannedSource()
+                    if (scanningUri != null) sourceLabelOf(scanningUri, treeSources) else "حافظهٔ دستگاه"
+                }
+            }
             _state.value = _state.value.copy(
                 media = page.entries,
                 mediaHasMore = page.hasMore,
@@ -175,6 +188,8 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 memoriesPending = database.memoriesPendingCount(),
                 camerasPending = database.camerasPendingCount(),
                 treeSources = treeSources,
+                sourceProgress = sourceProgress,
+                scanningSourceLabel = scanningSourceLabel,
                 dashboardDrives = dashboardDrives,
                 lastBackupAt = database.lastBackupFinishedMs(),
                 lastVerifyAt = database.lastVerifyAtMs(),
@@ -775,6 +790,16 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             database.setUpdateUrl(url.trim())
         }
+    }
+
+    /** نام نمایشی هر منبع: حافظهٔ دستگاه یا برچسب پوشهٔ انتخاب‌شده روی USB. */
+    private fun sourceLabelOf(sourceUri: String, sources: List<Pair<String, String>>): String = when {
+        sourceUri == ArchiveDatabase.MEDIA_STORE_SOURCE -> "حافظهٔ دستگاه"
+        else -> sources.firstOrNull { it.first == sourceUri }?.second
+            ?: runCatching {
+                DocumentsContract.getTreeDocumentId(Uri.parse(sourceUri)).substringAfterLast(':')
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: "منبع خارجی"
     }
 
     private val _arrangeState = MutableStateFlow(ArrangeUiState())

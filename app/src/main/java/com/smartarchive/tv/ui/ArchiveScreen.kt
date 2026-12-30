@@ -375,10 +375,16 @@ fun ArchiveScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("آرشیو عکس و ویدیو", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Paper)
+                    val topPendingSource = state.sourceProgress
+                        .filter { it.pendingCount > 0 }
+                        .maxByOrNull { it.pendingCount }
                     Text(
                         text = when {
-                            state.counts.pendingAnalysis > 0 -> "در حال آماده‌سازی آرشیو · ${state.counts.pendingAnalysis} فایل در صف تحلیل"
-                            state.counts.pendingScan > 0 -> "در حال فهرست‌سازی رسانه‌ها"
+                            state.scanningSourceLabel.isNotBlank() ->
+                                "در حال فهرست‌سازی منبع «${state.scanningSourceLabel}» · ${state.counts.pendingScan} پوشه مانده"
+                            state.counts.pendingAnalysis > 0 ->
+                                "در حال آماده‌سازی آرشیو · ${state.counts.pendingAnalysis} فایل مانده" +
+                                    (topPendingSource?.let { " · بیشتر از «${it.label}»" } ?: "")
                             else -> "محلی و خصوصی · فایل‌های اصلی بدون تغییر می‌مانند"
                         },
                         color = Muted,
@@ -416,6 +422,42 @@ fun ArchiveScreen(
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 Text("صف تحلیل: ${state.counts.pendingAnalysis}", color = Muted, fontSize = 15.sp)
+            }
+
+            if (state.sourceProgress.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    state.sourceProgress.forEach { row ->
+                        val scanning = row.label == state.scanningSourceLabel
+                        Column(
+                            modifier = Modifier
+                                .background(
+                                    if (scanning) Mint.copy(alpha = 0.14f) else Raised,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (scanning) Mint else Color(0xFFD1D1D6),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = row.label + if (scanning) " · در حال فهرست‌سازی" else "",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Paper
+                            )
+                            Text(
+                                text = "${row.mediaCount} رسانه · ${row.pendingCount} در صف تحلیل",
+                                fontSize = 12.sp,
+                                color = Muted
+                            )
+                        }
+                    }
+                }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1010,7 +1052,16 @@ private fun EmptyArchive(canReadMedia: Boolean, counts: ArchiveCounts) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("آرشیو هنوز خالی است", fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = Paper)
+            Text(
+                if (counts.media > 0) {
+                    "${counts.media} رسانه یافت شده؛ تحلیل و نمایش در جریان است…"
+                } else {
+                    "آرشیو هنوز خالی است"
+                },
+                fontSize = 28.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Paper
+            )
             Text(
                 text = if (canReadMedia || counts.pendingScan > 0) {
                     "پوشه‌ای انتخاب کن یا فهرست‌سازی را شروع کن؛ تحلیل در پس‌زمینه ادامه پیدا می‌کند."
