@@ -107,7 +107,11 @@ class AutoBackupWorker(
                 database.insertAutoBackupSessionFile(sessionId, entry, "media/$name", expected)
                 writeManifest(database, sessionFolder, sessionId)
             } catch (error: Exception) {
-                database.incrementAutoBackupSessionFailed(sessionId)
+                database.markAutoBackupSessionFileFailed(
+                    sessionId,
+                    entry.uri,
+                    error.message ?: "پشتیبان‌گیری این فایل انجام نشد"
+                )
             }
         }
     }
