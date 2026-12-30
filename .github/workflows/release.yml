@@ -1,15 +1,27 @@
 name: Build and Publish APK
+
 on:
   push:
     branches: [main]
   workflow_dispatch:
-permissions:
-  contents: write
+
+concurrency:
+  group: smartarchive-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -33,9 +45,20 @@ jobs:
           printf '%s' "$SIGNING_KEY_BASE64" | base64 -d > "$key"
           printf '%s' "$SIGNING_CERT_BASE64" | base64 -d > "$cert"
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          mkdir dist
+          mkdir -p dist
           "$bt/apksigner" sign --key "$key" --cert "$cert" --out dist/app.apk app/build/outputs/apk/release/app-release-unsigned.apk
           "$bt/apksigner" verify --print-certs dist/app.apk
+          if openssl x509 -in "$cert" -noout -fingerprint -sha256 >/dev/null 2>&1; then
+            expected=$(openssl x509 -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          else
+            expected=$(openssl x509 -inform DER -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          fi
+          actual=$("$bt/apksigner" verify --print-certs dist/app.apk | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          test -n "$expected"
+          test "$actual" = "$expected"
+          # Pin the currently published signer. Change only as part of a reviewed key-rotation plan.
+          expected_published_signer="741CF34C470AF8AF656969F138328F529DB649570565E1427F7B6EE70F13F264"
+          test "$actual" = "$expected_published_signer"
           code=$(awk '/versionCode =/{print $3;exit}' app/build.gradle.kts)
           name=$(awk -F'"' '/versionName =/{print $2;exit}' app/build.gradle.kts)
           hash=$(sha256sum dist/app.apk | cut -d' ' -f1)

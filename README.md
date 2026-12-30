@@ -1,6 +1,8 @@
 # Smart Photo Archive (Android TV)
 
-A local-first photo and video archive built for Android TV, including the Netbox Shine U class of 2 GB RAM devices.
+A local-first photo and video archive built for Android TV, with the NetBox Shine U as the first personal-use target. Exact hardware capabilities must be verified on the physical unit before enabling device-specific optimizations.
+
+See [the Shine U device validation and performance plan](docs/SHINE_U_DEVICE_PLAN.md) for hardware inventory commands, memory guardrails, face-recognition quality gates, TV-remote acceptance criteria, and release benchmarks.
 
 ## What is in this first version
 

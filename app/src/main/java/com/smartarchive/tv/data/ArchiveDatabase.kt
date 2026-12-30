@@ -13,7 +13,7 @@ import java.util.GregorianCalendar
 import java.util.Locale
 import kotlin.math.sqrt
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 18) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 19) {
     private data class ExistingFace(
         val id: Long,
         val left: Float,
@@ -167,6 +167,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         if (oldVersion < 16) upgradeFaceRecognition(db)
         if (oldVersion < 17) upgradeVisualLabels(db)
         if (oldVersion < 18) createCameraTables(db)
+        if (oldVersion < 19) createAutoBackupTables(db)
     }
     private fun createCameraTables(db: SQLiteDatabase) {
         val columns = mutableListOf<String>()
@@ -251,6 +252,14 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 path TEXT NOT NULL,
                 size_bytes INTEGER NOT NULL DEFAULT 0,
                 sha256 TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(session_id, media_uri)
+            )""".trimIndent()
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS auto_backup_session_failures (
+                session_id INTEGER NOT NULL,
+                media_uri TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY(session_id, media_uri)
             )""".trimIndent()
         )
@@ -3642,8 +3651,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             WHERE m.sensitive=0
               AND NOT EXISTS (SELECT 1 FROM auto_backup_files a WHERE a.media_uri=m.uri AND a.date_taken=m.date_taken AND a.size_bytes=m.size_bytes)
               AND NOT EXISTS (SELECT 1 FROM auto_backup_session_files f WHERE f.media_uri=m.uri AND f.session_id=?)
+              AND NOT EXISTS (SELECT 1 FROM auto_backup_session_failures x WHERE x.media_uri=m.uri AND x.session_id=?)
             GROUP BY m.uri ORDER BY m.date_taken DESC, m.uri ASC LIMIT ?""",
-        arrayOf(sessionId.toString(), limit.toString())
+        arrayOf(sessionId.toString(), sessionId.toString(), limit.toString())
     ).use { cursor ->
         buildList {
             while (cursor.moveToNext()) add(cursor.toMediaEntry())
@@ -3654,8 +3664,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         """SELECT COUNT(*) FROM media m
             WHERE m.sensitive=0
               AND NOT EXISTS (SELECT 1 FROM auto_backup_files a WHERE a.media_uri=m.uri AND a.date_taken=m.date_taken AND a.size_bytes=m.size_bytes)
-              AND NOT EXISTS (SELECT 1 FROM auto_backup_session_files f WHERE f.media_uri=m.uri AND f.session_id=?)""",
-        arrayOf(sessionId.toString())
+              AND NOT EXISTS (SELECT 1 FROM auto_backup_session_files f WHERE f.media_uri=m.uri AND f.session_id=?)
+              AND NOT EXISTS (SELECT 1 FROM auto_backup_session_failures x WHERE x.media_uri=m.uri AND x.session_id=?)""",
+        arrayOf(sessionId.toString(), sessionId.toString())
     ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
 
     fun insertAutoBackupSessionFile(sessionId: Long, entry: MediaEntry, path: String, sha256: String) {
@@ -3673,6 +3684,26 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             },
             SQLiteDatabase.CONFLICT_REPLACE
         )
+    }
+
+    fun markAutoBackupSessionFileFailed(sessionId: Long, mediaUri: String, reason: String) {
+        val db = writableDatabase
+        val inserted = db.insertWithOnConflict(
+            "auto_backup_session_failures",
+            null,
+            ContentValues().apply {
+                put("session_id", sessionId)
+                put("media_uri", mediaUri)
+                put("reason", reason.take(300))
+            },
+            SQLiteDatabase.CONFLICT_IGNORE
+        )
+        if (inserted != -1L) {
+            db.execSQL(
+                "UPDATE auto_backup_sessions SET failed_count=failed_count+1 WHERE id=?",
+                arrayOf(sessionId)
+            )
+        }
     }
 
     fun incrementAutoBackupSessionFailed(sessionId: Long) {
@@ -3733,6 +3764,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 }
             }
             db.delete("auto_backup_session_files", "session_id=?", arrayOf(sessionId.toString()))
+            db.delete("auto_backup_session_failures", "session_id=?", arrayOf(sessionId.toString()))
             db.delete("auto_backup_sessions", "id=?", arrayOf(sessionId.toString()))
             if (historyId > 0) finishBackupHistoryRun(historyId, mediaCount, verifiedCount, failedCount)
             db.setTransactionSuccessful()

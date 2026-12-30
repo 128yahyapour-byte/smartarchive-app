@@ -6,28 +6,28 @@ import androidx.core.content.FileProvider
 import com.smartarchive.tv.data.ArchiveDatabase
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
 import java.security.MessageDigest
+import javax.net.ssl.HttpsURLConnection
 
 /**
- * به‌روزرسانی خودکار نرم‌افزار: از سرور مشخص‌شده فایل version.json خوانده می‌شود
- * (versionCode, versionName, apk یا parts، sha256). فایل نصبی می‌تواند یک آدرس واحد
- * باشد یا چند «جزء» (parts) که پشت‌سرهم دانلود و به هم چسبانده می‌شوند تا میزبان
- * بتواند فایل بزرگ را در چند بخش کوچک‌تر بفرستد. اگر نسخهٔ سرور تازه‌تر باشد، فایل
- * دانلود، هش کل آن بررسی و برای نصب به سیستم سپرده می‌شود.
+ * به‌روزرسانی خودکار نرم‌افزار: فایل version.json و تمام اجزای APK فقط از HTTPS
+ * دریافت می‌شوند. هش SHA-256 برای تشخیص خرابی دانلود بررسی می‌شود و امضای نصب
+ * نیز توسط Android Package Manager اعتبارسنجی خواهد شد.
  */
 object AppUpdater {
-    /** مسیر پیش‌فرض version.json (در تنظیمات قابل تغییر است). */
     const val DEFAULT_UPDATE_URL =
         "https://128y.ir/downloads/version.json"
 
-    /** مسیر پشتیبان (رلهٔ releases) اگر دامنهٔ اصلی در دسترس نباشد. */
     const val FALLBACK_UPDATE_URL =
         "https://github.com/128yahyapour-byte/smartarchive-app/releases/latest/download/version.json"
+
+    private const val MAX_MANIFEST_BYTES = 1024L * 1024L
+    private const val MAX_APK_BYTES = 512L * 1024L * 1024L
 
     data class CheckResult(
         val upToDate: Boolean,
@@ -77,6 +77,8 @@ object AppUpdater {
         val versionName = root.optString("versionName", "")
         val apkName = root.optString("apk", "app.apk")
         val sha256 = root.optString("sha256", "")
+        if (apkName.isBlank()) throw IOException("آدرس فایل نصب خالی است")
+
         val apkUrl = resolveUrl(updateUrl, apkName)
         val parts = root.optJSONArray("parts")?.let { array: JSONArray ->
             (0 until array.length())
@@ -85,9 +87,13 @@ object AppUpdater {
                 }
                 .map { resolveUrl(updateUrl, it) }
         } ?: emptyList()
-        if (versionCode <= 0 || versionName.isBlank() || !sha256.matches(Regex("[a-fA-F0-9]{64}"))) {
+
+        if (versionCode <= 0 || versionName.isBlank() ||
+            !sha256.matches(Regex("[a-fA-F0-9]{64}"))
+        ) {
             throw IOException("فایل version.json نامعتبر است")
         }
+
         val current = currentVersionCode(context)
         return CheckResult(
             upToDate = versionCode <= current,
@@ -110,46 +116,66 @@ object AppUpdater {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val target = File(dir, "smartarchive-$versionCode.apk")
         val digest = MessageDigest.getInstance("SHA-256")
-        var copied = 0L
-        var expected = 0L
+        var totalCopied = 0L
+
         try {
             FileOutputStream(target).use { output ->
                 urls.forEachIndexed { index, url ->
-                    val connection = URL(url).openConnection() as HttpURLConnection
-                    connection.connectTimeout = 15_000
-                    connection.readTimeout = 60_000
-                    connection.instanceFollowRedirects = true
+                    val connection = openHttpsConnection(url)
+                    var copied = 0L
+                    var expectedLength = -1L
                     try {
-                        if (connection.responseCode !in 200..299) {
+                        val responseCode = connection.responseCode
+                        if (!connection.url.protocol.equals("https", ignoreCase = true)) {
+                            throw IOException("تغییر مسیر ناامن برای دانلود نسخه رد شد")
+                        }
+                        if (responseCode !in 200..299) {
                             throw IOException(
-                                "دانلود نسخهٔ جدید انجام نشد (کد ${connection.responseCode})"
+                                "دانلود نسخهٔ جدید انجام نشد (کد $responseCode)"
                             )
                         }
-                        val total = connection.contentLengthLong
-                        expected = total
-                        copied = 0L
+                        expectedLength = connection.contentLengthLong
+                        if (expectedLength > MAX_APK_BYTES || totalCopied + expectedLength > MAX_APK_BYTES) {
+                            throw IOException("حجم فایل نصب از حد مجاز بیشتر است")
+                        }
+
                         connection.inputStream.use { input ->
                             val buffer = ByteArray(64 * 1024)
                             while (true) {
                                 val read = input.read(buffer)
-                                if (read <= 0) break
+                                if (read < 0) break
+                                if (read == 0) continue
+                                totalCopied += read
+                                if (totalCopied > MAX_APK_BYTES) {
+                                    throw IOException("حجم فایل نصب از حد مجاز بیشتر است")
+                                }
                                 output.write(buffer, 0, read)
                                 digest.update(buffer, 0, read)
                                 copied += read
-                                if (expected > 0) {
-                                    onProgress(((index * 100L + copied * 100 / expected) / urls.size).toInt().coerceIn(0, 99))
+                                if (expectedLength > 0) {
+                                    onProgress(
+                                        ((index * 100L + copied * 100 / expectedLength) / urls.size)
+                                            .toInt().coerceIn(0, 99)
+                                    )
                                 }
                             }
                         }
                     } finally {
                         connection.disconnect()
                     }
-                    if (expected <= 0) onProgress(((index + 1) * 100) / urls.size)
+                    if (copied == 0L) throw IOException("بخش دانلودشده خالی است")
+                    if (expectedLength > 0 && copied != expectedLength) {
+                        throw IOException("دانلود فایل کامل نشده است")
+                    }
+                    if (expectedLength <= 0) {
+                        onProgress(((index + 1) * 100) / urls.size)
+                    }
                 }
                 output.flush()
             }
+
             val actual = digest.digest().toHexString()
-            if (sha256.isNotBlank() && !actual.equals(sha256, ignoreCase = true)) {
+            if (!actual.equals(sha256, ignoreCase = true)) {
                 throw IOException("بررسی هش نسخهٔ دانلودشده ناموفق بود")
             }
             onProgress(100)
@@ -175,14 +201,31 @@ object AppUpdater {
     }
 
     private fun fetchText(url: String): String? = try {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 30_000
+        val connection = openHttpsConnection(url)
         try {
-            if (connection.responseCode in 200..299) {
-                connection.inputStream?.bufferedReader()?.use { it.readText() }
-            } else {
+            val responseCode = connection.responseCode
+            if (!connection.url.protocol.equals("https", ignoreCase = true)) {
+                throw IOException("تغییر مسیر ناامن برای دریافت اطلاعات نسخه رد شد")
+            }
+            if (responseCode !in 200..299) {
                 null
+            } else {
+                connection.inputStream.use { input ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(8 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        total += read
+                        if (total > MAX_MANIFEST_BYTES) {
+                            throw IOException("فایل اطلاعات نسخه بیش از حد بزرگ است")
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                    output.toString(Charsets.UTF_8.name())
+                }
             }
         } finally {
             connection.disconnect()
@@ -191,11 +234,38 @@ object AppUpdater {
         null
     }
 
-    /** آدرس نسبی فایل نسبت به محل version.json حل می‌شود. */
+    private fun openHttpsConnection(rawUrl: String): HttpsURLConnection {
+        val uri = try {
+            URI(rawUrl)
+        } catch (error: Exception) {
+            throw IOException("آدرس به‌روزرسانی معتبر نیست", error)
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true) ||
+            uri.host.isNullOrBlank() || uri.userInfo != null
+        ) {
+            throw IOException("برای دریافت به‌روزرسانی فقط آدرس HTTPS معتبر پذیرفته می‌شود")
+        }
+        val connection = uri.toURL().openConnection() as? HttpsURLConnection
+            ?: throw IOException("اتصال امن HTTPS برقرار نشد")
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 60_000
+        connection.instanceFollowRedirects = true
+        return connection
+    }
+
+    /** آدرس نسبی فایل نسبت به محل version.json حل می‌شود و باید HTTPS بماند. */
     private fun resolveUrl(baseUrl: String, fileName: String): String {
-        if (fileName.startsWith("http://") || fileName.startsWith("https://")) return fileName
-        val base = baseUrl.substringBeforeLast('/')
-        return "$base/$fileName"
+        val resolved = try {
+            URI(baseUrl).resolve(fileName).normalize()
+        } catch (error: Exception) {
+            throw IOException("آدرس فایل به‌روزرسانی معتبر نیست", error)
+        }
+        if (!resolved.scheme.equals("https", ignoreCase = true) ||
+            resolved.host.isNullOrBlank() || resolved.userInfo != null
+        ) {
+            throw IOException("آدرس فایل به‌روزرسانی باید HTTPS باشد")
+        }
+        return resolved.toASCIIString()
     }
 
     private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }
