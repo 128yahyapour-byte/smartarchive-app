@@ -3330,7 +3330,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         }
     }
 
-    fun memoryMediaPage(year: Int, offset: Int, limit: Int): MediaPage = readMediaPage(
+    fun memoryMediaPage(year: Int, offset: Int = 0, limit: Int = 48): MediaPage = readMediaPage(
         """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
             m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
             COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
@@ -3398,7 +3398,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         }
     }
 
-    fun cameraMediaPage(camera: String, offset: Int, limit: Int): MediaPage = readMediaPage(
+    fun cameraMediaPage(camera: String, offset: Int = 0, limit: Int = 48): MediaPage = readMediaPage(
         """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
             m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
             COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed

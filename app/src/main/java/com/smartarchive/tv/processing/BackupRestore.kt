@@ -9,6 +9,7 @@ import com.smartarchive.tv.data.RestoreItem
 import com.smartarchive.tv.data.RestoreManifest
 import com.smartarchive.tv.data.RestoreProgress
 import com.smartarchive.tv.data.RestoreResult
+import com.smartarchive.tv.data.RestoreSessionSummary
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException

@@ -45,13 +45,11 @@ class MediaAnalyzer(private val context: Context) : Closeable {
             .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
             .setMinFaceSize(0.04f)
-            .setTrackingEnabled(false)
             .build()
     )
     private val labeler: ImageLabeler = ImageLabeling.getClient(
         ImageLabelerOptions.Builder()
             .setConfidenceThreshold(0.35f)
-            .setMaxResultCount(15)
             .build()
     )
     private val objectDetector: ObjectDetector = ObjectDetection.getClient(
