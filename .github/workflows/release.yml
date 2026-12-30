@@ -20,20 +20,21 @@ jobs:
       - run: gradle testReleaseUnitTest assembleRelease --no-daemon
       - name: Sign with private release key only
         env:
-          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SIGNING_KEY_BASE64: ${{ secrets.ANDROID_SIGNING_KEY_BASE64 }}
+          SIGNING_CERT_BASE64: ${{ secrets.ANDROID_SIGNING_CERT_BASE64 }}
         run: |
           set -euo pipefail
-          : "${KEYSTORE:?Configure a new private signing key}"
+          : "${SIGNING_KEY_BASE64:?Configure the private Android signing key secret}"
+          : "${SIGNING_CERT_BASE64:?Configure the Android signing certificate secret}"
           umask 077
-          key="$RUNNER_TEMP/release.jks"
-          trap 'rm -f "$key"' EXIT
-          printf '%s' "$KEYSTORE" | base64 -d > "$key"
+          key="$RUNNER_TEMP/release.pk8"
+          cert="$RUNNER_TEMP/release.x509"
+          trap 'rm -f "$key" "$cert"' EXIT
+          printf '%s' "$SIGNING_KEY_BASE64" | base64 -d > "$key"
+          printf '%s' "$SIGNING_CERT_BASE64" | base64 -d > "$cert"
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           mkdir dist
-          "$bt/apksigner" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out dist/app.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$bt/apksigner" sign --key "$key" --cert "$cert" --out dist/app.apk app/build/outputs/apk/release/app-release-unsigned.apk
           "$bt/apksigner" verify --print-certs dist/app.apk
           code=$(awk '/versionCode =/{print $3;exit}' app/build.gradle.kts)
           name=$(awk -F'"' '/versionName =/{print $2;exit}' app/build.gradle.kts)
