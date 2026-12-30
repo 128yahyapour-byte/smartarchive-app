@@ -56,6 +56,9 @@ jobs:
           actual=$("$bt/apksigner" verify --print-certs dist/app.apk | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')
           test -n "$expected"
           test "$actual" = "$expected"
+          # Pin the currently published signer. Change only as part of a reviewed key-rotation plan.
+          expected_published_signer="741CF34C470AF8AF656969F138328F529DB649570565E1427F7B6EE70F13F264"
+          test "$actual" = "$expected_published_signer"
           code=$(awk '/versionCode =/{print $3;exit}' app/build.gradle.kts)
           name=$(awk -F'"' '/versionName =/{print $2;exit}' app/build.gradle.kts)
           hash=$(sha256sum dist/app.apk | cut -d' ' -f1)
