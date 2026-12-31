@@ -65,6 +65,9 @@ object AppUpdater {
     fun checkForUpdate(context: Context, updateUrl: String): CheckResult {
         val primary = runCatching { readManifest(context, updateUrl) }.getOrNull()
         if (updateUrl != DEFAULT_UPDATE_URL && primary != null) return primary
+        // اگر دامنه خودش نسخهٔ جدیدتر را اعلام کرده، همان را بده؛ سراغ رلهٔ پشتیبان (که ممکن
+        // است در ایران کند یا مسدود باشد) فقط وقتی می‌رویم که دامنه به‌روز اعلام کند.
+        if (primary != null && !primary.upToDate) return primary
         val backup = runCatching { readManifest(context, FALLBACK_UPDATE_URL) }.getOrNull()
         return listOfNotNull(primary, backup).maxByOrNull { it.versionCode }
             ?: throw IOException("دریافت اطلاعات معتبر نسخه از سرور انجام نشد")
@@ -166,18 +169,28 @@ object AppUpdater {
             "${context.packageName}.fileprovider",
             apkFile
         )
-        val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+        val legacy = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        try {
+            context.startActivity(legacy)
+        } catch (_: Exception) {
+            // برخی دستگاه‌ها ACTION_INSTALL_PACKAGE را نمی‌پذیرند؛ مسیر استاندارد ACTION_VIEW.
+            val modern = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(modern)
+        }
     }
 
     private fun fetchText(url: String): String? = try {
         val connection = URL(url).openConnection() as HttpURLConnection
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 30_000
+        connection.connectTimeout = 8_000
+        connection.readTimeout = 15_000
         try {
             if (connection.responseCode in 200..299) {
                 connection.inputStream?.bufferedReader()?.use { it.readText() }

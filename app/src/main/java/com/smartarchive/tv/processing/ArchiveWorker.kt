@@ -20,7 +20,16 @@ class ArchiveWorker(
             val directory = database.nextUnscannedDirectory()
             when {
                 directory != null -> {
-                    MediaStoreIndexer.scanFolderDirectory(applicationContext, database, directory.first, directory.second)
+                    try {
+                        MediaStoreIndexer.scanFolderDirectory(applicationContext, database, directory.first, directory.second)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        // پوشه در دسترس نیست (درایو جدا شده یا پوشه حذف شده)؛ آن را رد می‌کنیم تا
+                        // صف تحلیل رسانه‌های محلی به‌خاطر یک پوشهٔ ناموجود متوقف نماند. با
+                        // «شروع / ادامهٔ آرشیو» نقطه‌های بازیابی صفر می‌شوند و دوباره اسکن می‌شود.
+                        database.markDirectoryScanned(directory.first, directory.second)
+                    }
                 }
                 database.nextPendingStoreKey() != null -> {
                     MediaStoreIndexer.scanNextBatch(
