@@ -6,6 +6,7 @@ import android.util.Size
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -37,9 +39,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,8 +55,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.SlideshowPage
 import com.smartarchive.tv.data.SlideshowSource
@@ -60,6 +70,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CancellationException
+import kotlin.math.roundToInt
 
 @Composable
 internal fun SlideshowDialog(
@@ -160,153 +171,188 @@ internal fun SlideshowDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false
+        )
     ) {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(modifier = Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            sourceLabel(source),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            if (totalCount > 0) "${currentPosition + 1} از $totalCount" else "${sourceLabel(source)} · بدون رسانه",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 15.sp
-                        )
-                    }
-                    TextButton(onClick = onDismiss) { Text("بستن") }
-                }
-
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    when {
-                        loading && currentEntry == null -> Text("در حال آماده‌سازی نمایش…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        currentEntry == null -> Text(errorMessage.ifBlank { "در این بخش رسانه‌ای برای نمایش نیست." }, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        currentEntry!!.isVideo -> SlideshowVideoPlayer(
-                            entry = currentEntry!!,
-                            playbackKey = playbackKey,
-                            play = isPlaying,
-                            onEnded = { scope.launch { loadAt(currentPosition + 1) } }
-                        )
-                        else -> Crossfade(
-                            targetState = currentEntry!!,
-                            animationSpec = if (fadeEnabled) tween(durationMillis = FADE_MS) else snap(),
-                            label = "slideshow-fade"
-                        ) { slideEntry ->
-                            SlideshowImage(slideEntry)
-                        }
+        FullscreenWindowEffect()
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    loading && currentEntry == null -> Text(
+                        "در حال آماده‌سازی نمایش…",
+                        color = Color.White.copy(alpha = 0.8f)
+                    )
+                    currentEntry == null -> Text(
+                        errorMessage.ifBlank { "در این بخش رسانه‌ای برای نمایش نیست." },
+                        color = Color.White.copy(alpha = 0.8f)
+                    )
+                    currentEntry!!.isVideo -> SlideshowVideoPlayer(
+                        entry = currentEntry!!,
+                        playbackKey = playbackKey,
+                        play = isPlaying,
+                        onEnded = { scope.launch { loadAt(currentPosition + 1) } }
+                    )
+                    else -> Crossfade(
+                        targetState = currentEntry!!,
+                        animationSpec = if (fadeEnabled) tween(durationMillis = FADE_MS) else snap(),
+                        label = "slideshow-fade"
+                    ) { slideEntry ->
+                        SlideshowImage(slideEntry)
                     }
                 }
+            }
 
-                if (errorMessage.isNotBlank() && currentEntry != null) {
-                    Text(errorMessage, color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent)
+                        )
+                    )
+                    .padding(horizontal = 22.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        sourceLabel(source),
+                        color = Color.White,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        if (totalCount > 0) "${currentPosition + 1} از $totalCount" else "${sourceLabel(source)} · بدون رسانه",
+                        color = Color.White.copy(alpha = 0.76f),
+                        fontSize = 15.sp
+                    )
                 }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color.Black.copy(alpha = 0.46f),
+                        contentColor = Color.White
+                    ),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.42f))
+                ) { Text("بستن") }
+            }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
+            Surface(
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                shadowElevation = 10.dp
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = { scope.launch { loadAt(currentPosition - 1) } },
-                        enabled = initialized && totalCount > 1 && !loading,
-                        modifier = Modifier.height(58.dp)
-                    ) { Text("قبلی") }
-                    Button(
-                        onClick = {
-                            if (!isPlaying) resumeAvailable = true
-                            isPlaying = !isPlaying
-                            currentEntry?.let {
-                                saveState(source.key, currentPosition, it.uri, intervalSeconds, randomOrder)
-                            }
-                        },
-                        enabled = initialized && currentEntry != null,
-                        modifier = Modifier.height(58.dp).focusRequester(startFocus)
+                    if (errorMessage.isNotBlank() && currentEntry != null) {
+                        Text(errorMessage, color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            when {
-                                isPlaying -> "توقف"
-                                resumeAvailable -> "ادامهٔ نمایش"
-                                else -> "شروع نمایش"
-                            }
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { scope.launch { loadAt(currentPosition + 1) } },
-                        enabled = initialized && totalCount > 1 && !loading,
-                        modifier = Modifier.height(58.dp)
-                    ) { Text("بعدی") }
-                    if (resumeAvailable && currentPosition > 0) {
-                        TextButton(
+                        OutlinedButton(
+                            onClick = { scope.launch { loadAt(currentPosition - 1) } },
+                            enabled = initialized && totalCount > 1 && !loading,
+                            modifier = Modifier.height(54.dp)
+                        ) { Text("قبلی") }
+                        Button(
                             onClick = {
-                                scope.launch {
-                                    loadAt(0)
-                                    isPlaying = true
+                                if (!isPlaying) resumeAvailable = true
+                                isPlaying = !isPlaying
+                                currentEntry?.let {
+                                    saveState(source.key, currentPosition, it.uri, intervalSeconds, randomOrder)
                                 }
                             },
-                            enabled = !loading
-                        ) { Text("شروع از ابتدا") }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            intervalSeconds = (intervalSeconds - 1).coerceAtLeast(5)
-                            currentEntry?.let { saveState(source.key, currentPosition, it.uri, intervalSeconds, randomOrder) }
-                        },
-                        enabled = intervalSeconds > 5,
-                        modifier = Modifier.height(52.dp)
-                    ) { Text("فاصله −") }
-                    Text("${intervalSeconds} ثانیه", color = MaterialTheme.colorScheme.onBackground, fontSize = 16.sp)
-                    OutlinedButton(
-                        onClick = {
-                            intervalSeconds = (intervalSeconds + 1).coerceAtMost(30)
-                            currentEntry?.let { saveState(source.key, currentPosition, it.uri, intervalSeconds, randomOrder) }
-                        },
-                        enabled = intervalSeconds < 30,
-                        modifier = Modifier.height(52.dp)
-                    ) { Text("فاصله +") }
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                val nextOrder = !randomOrder
-                                try {
-                                    val first = loadPage(source, 0, 1, nextOrder)
-                                    totalCount = first.totalCount
-                                    val position = currentEntry?.let { findPosition(source, it.uri, nextOrder) } ?: 0
-                                    randomOrder = nextOrder
-                                    loadAt(position, nextOrder)
-                                } catch (exception: CancellationException) {
-                                    throw exception
-                                } catch (exception: Exception) {
-                                    errorMessage = exception.message ?: "تغییر ترتیب نمایش انجام نشد."
+                            enabled = initialized && currentEntry != null,
+                            modifier = Modifier.height(54.dp).focusRequester(startFocus)
+                        ) {
+                            Text(
+                                when {
+                                    isPlaying -> "توقف"
+                                    resumeAvailable -> "ادامهٔ نمایش"
+                                    else -> "شروع نمایش"
                                 }
-                            }
-                        },
-                        enabled = initialized && !loading,
-                        modifier = Modifier.height(52.dp)
-                    ) { Text(if (randomOrder) "ترتیب: تصادفی" else "ترتیب: تاریخی") }
-                    OutlinedButton(
-                        onClick = { fadeEnabled = !fadeEnabled },
-                        modifier = Modifier.height(52.dp)
-                    ) { Text(if (fadeEnabled) "محو: روشن" else "محو: خاموش") }
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { scope.launch { loadAt(currentPosition + 1) } },
+                            enabled = initialized && totalCount > 1 && !loading,
+                            modifier = Modifier.height(54.dp)
+                        ) { Text("بعدی") }
+                        if (resumeAvailable && currentPosition > 0) {
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        loadAt(0)
+                                        isPlaying = true
+                                    }
+                                },
+                                enabled = !loading
+                            ) { Text("شروع از ابتدا") }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                intervalSeconds = (intervalSeconds - 1).coerceAtLeast(5)
+                                currentEntry?.let { saveState(source.key, currentPosition, it.uri, intervalSeconds, randomOrder) }
+                            },
+                            enabled = intervalSeconds > 5,
+                            modifier = Modifier.height(48.dp)
+                        ) { Text("فاصله −") }
+                        Text("${intervalSeconds} ثانیه", color = MaterialTheme.colorScheme.onBackground, fontSize = 16.sp)
+                        OutlinedButton(
+                            onClick = {
+                                intervalSeconds = (intervalSeconds + 1).coerceAtMost(30)
+                                currentEntry?.let { saveState(source.key, currentPosition, it.uri, intervalSeconds, randomOrder) }
+                            },
+                            enabled = intervalSeconds < 30,
+                            modifier = Modifier.height(48.dp)
+                        ) { Text("فاصله +") }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val nextOrder = !randomOrder
+                                    try {
+                                        val first = loadPage(source, 0, 1, nextOrder)
+                                        totalCount = first.totalCount
+                                        val position = currentEntry?.let { findPosition(source, it.uri, nextOrder) } ?: 0
+                                        randomOrder = nextOrder
+                                        loadAt(position, nextOrder)
+                                    } catch (exception: CancellationException) {
+                                        throw exception
+                                    } catch (exception: Exception) {
+                                        errorMessage = exception.message ?: "تغییر ترتیب نمایش انجام نشد."
+                                    }
+                                }
+                            },
+                            enabled = initialized && !loading,
+                            modifier = Modifier.height(48.dp)
+                        ) { Text(if (randomOrder) "ترتیب: تصادفی" else "ترتیب: تاریخی") }
+                        OutlinedButton(
+                            onClick = { fadeEnabled = !fadeEnabled },
+                            modifier = Modifier.height(48.dp)
+                        ) { Text(if (fadeEnabled) "محو: روشن" else "محو: خاموش") }
+                    }
                 }
             }
         }
@@ -322,10 +368,14 @@ private fun SlideshowVideoPlayer(
 ) {
     val context = LocalContext.current
     val player = remember(entry.uri, playbackKey) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.parse(entry.uri)))
-            prepare()
-        }
+        ExoPlayer.Builder(context)
+            .setRenderersFactory(
+                DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+            )
+            .build().apply {
+                setMediaItem(MediaItem.fromUri(Uri.parse(entry.uri)))
+                prepare()
+            }
     }
     val latestOnEnded by rememberUpdatedState(onEnded)
     LaunchedEffect(player, play) {
@@ -344,10 +394,13 @@ private fun SlideshowVideoPlayer(
         }
     }
     AndroidView(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().background(Color.Black),
         factory = { viewContext ->
             PlayerView(viewContext).apply {
                 useController = false
+                setShutterBackgroundColor(android.graphics.Color.BLACK)
+                setKeepContentOnPlayerReset(true)
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 this.player = player
                 isFocusable = false
             }
@@ -359,34 +412,30 @@ private fun SlideshowVideoPlayer(
 @Composable
 private fun SlideshowImage(entry: MediaEntry) {
     val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = null, entry.uri) {
-        value = withContext(Dispatchers.IO) {
-            try {
-                context.contentResolver.loadThumbnail(
-                    Uri.parse(entry.uri),
-                    Size(1280, 720),
-                    null
-                )
-            } catch (exception: CancellationException) {
-                throw exception
-            } catch (_: Exception) {
-                null
-            }
-        }
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current.density
+    val decodeSize = remember(configuration.screenWidthDp, configuration.screenHeightDp, density) {
+        val width = (configuration.screenWidthDp * density).roundToInt().coerceAtLeast(640)
+        val height = (configuration.screenHeightDp * density).roundToInt().coerceAtLeast(360)
+        val maxSide = maxOf(width, height)
+        val factor = minOf(1.25f, 2560f / maxSide.toFloat())
+        Size(
+            (width * factor).roundToInt().coerceAtLeast(640),
+            (height * factor).roundToInt().coerceAtLeast(360)
+        )
     }
-    // Compose may still draw either frame during a fade. Let GC reclaim it.
-    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap!!.asImageBitmap(),
-                contentDescription = entry.name,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Text("عکس", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
+    AsyncImage(
+        model = remember(entry.uri, decodeSize) {
+            ImageRequest.Builder(context)
+                .data(Uri.parse(entry.uri))
+                .size(decodeSize.width, decodeSize.height)
+                .crossfade(false)
+                .build()
+        },
+        contentDescription = entry.name,
+        contentScale = ContentScale.Fit,
+        modifier = Modifier.fillMaxSize().background(Color.Black)
+    )
 }
 
 private const val FADE_MS = 500

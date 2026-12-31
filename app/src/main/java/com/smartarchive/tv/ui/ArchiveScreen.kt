@@ -11,8 +11,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,16 +64,25 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -79,8 +90,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import coil.decode.VideoFrameDecoder
+import coil.request.ImageRequest
+import coil.size.Scale
 import com.smartarchive.tv.data.ArchiveCollection
 import com.smartarchive.tv.data.ArchiveCounts
 import com.smartarchive.tv.data.CameraGroup
@@ -1281,32 +1298,28 @@ private fun FocusCard(
 @Composable
 private fun MediaThumbnail(entry: MediaEntry, targetSize: Int, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = null, entry.uri, targetSize) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                context.contentResolver.loadThumbnail(
-                    Uri.parse(entry.uri),
-                    Size(targetSize, targetSize),
-                    null
-                )
-            }.getOrNull()
-        }
+    val model = remember(entry.uri, targetSize, entry.isVideo) {
+        ImageRequest.Builder(context)
+            .data(Uri.parse(entry.uri))
+            .size(targetSize, targetSize)
+            .scale(Scale.FILL)
+            .crossfade(true)
+            .apply {
+                if (entry.isVideo) decoderFactory(VideoFrameDecoder.Factory())
+            }
+            .build()
     }
-
     Box(
         modifier = modifier.background(Raised),
         contentAlignment = Alignment.Center
     ) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap!!.asImageBitmap(),
-                contentDescription = entry.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Text(if (entry.isVideo) "ویدیو" else "عکس", color = Muted, fontSize = 16.sp)
-        }
+        Text(if (entry.isVideo) "ویدیو" else "عکس", color = Muted, fontSize = 16.sp)
+        AsyncImage(
+            model = model,
+            contentDescription = entry.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 
@@ -1379,87 +1392,321 @@ private fun MediaDetailDialog(
     onRemoveManualTag: (String) -> Unit,
     onFindSimilar: () -> Unit
 ) {
+    var showDetails by remember(entry.uri) { mutableStateOf(false) }
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false
+        )
     ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.92f),
-            color = Ink,
-            shape = RoundedCornerShape(20.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("جزئیات رسانه", color = Paper, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
-                    TextButton(onClick = onDismiss) { Text("بستن") }
-                }
-                Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                        if (entry.isVideo) {
-                            VideoPlayer(uri = entry.uri, initialPositionMs = initialPositionMs)
-                        } else {
-                            MediaThumbnail(entry = entry, targetSize = 1440, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)))
-                        }
-                    }
-                    Column(
-                        modifier = Modifier.width(300.dp).fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text("جزئیات", color = Gold, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                        DetailLine("تاریخ", formatDate(entry.dateTaken))
-                        DetailLine("نوع", if (entry.isVideo) "ویدیو" else "عکس")
-                        DetailLine("اندازه", formatBytes(entry.sizeBytes))
-                        if (entry.width > 0 && entry.height > 0) DetailLine("ابعاد", "${entry.width} × ${entry.height}")
-                        if (entry.durationMs > 0) DetailLine("مدت", formatDuration(entry.durationMs))
-                        if (!entry.analyzed) {
-                            Text("تحلیل در صف پس‌زمینه است", color = Muted, fontSize = 15.sp)
-                        } else if (entry.analysisError.isNotBlank()) {
-                            Text("تحلیل این فایل انجام نشد", color = Gold, fontSize = 15.sp)
-                        } else {
-                            DetailLine("چهره‌ها", entry.faceCount.coerceAtLeast(0).toString())
-                            if (entry.labels.isNotEmpty()) {
-                                Text("برچسب‌ها، دسته‌ها و مناسبت‌ها", color = Gold, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                                Text(entry.labels.joinToString("، "), color = Paper, fontSize = 15.sp)
-                            }
-                        }
-                        ManualTagsSection(
-                            labels = manualLabels,
-                            onAdd = onAddManualTag,
-                            onRemove = onRemoveManualTag
+        FullscreenWindowEffect()
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            if (entry.isVideo) {
+                VideoPlayer(
+                    uri = entry.uri,
+                    initialPositionMs = initialPositionMs,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                FullscreenPhoto(entry = entry, modifier = Modifier.fillMaxSize())
+            }
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent)
                         )
-                        Spacer(modifier = Modifier.weight(1f))
-                        Button(onClick = onAddToCollection, enabled = collections.isNotEmpty()) {
-                            Text(if (collections.isEmpty()) "اول مجموعه بساز" else "افزودن به مجموعه")
-                        }
-                        OutlinedButton(onClick = { onToggleSensitive(!sensitive) }) {
-                            Text(if (sensitive) "حذف علامت حساس" else "علامت‌گذاری حساس")
-                        }
-                        if (sensitive) {
-                            Text(
-                                "حساس: در نمایش‌آور بی‌استفاده نشان داده نمی‌شود",
-                                color = Gold,
-                                fontSize = 13.sp
-                            )
-                        }
-                        OutlinedButton(onClick = { onToggleFavorite(!favorite) }) {
-                            Text(if (favorite) "حذف از علاقه‌مندی‌ها" else "افزودن به علاقه‌مندی‌ها")
-                        }
-                        if (favorite) {
-                            Text(
-                                "علاقه‌مندی: در بخش علاقه‌مندی‌ها و اسلایدی آن نشان داده می‌شود",
-                                color = Mint,
-                                fontSize = 13.sp
-                            )
-                        }
-                        OutlinedButton(onClick = onFindSimilar, enabled = !similarLookupBusy) {
-                            Text(if (similarLookupBusy) "در حال بررسی…" else "موارد مشابه این رسانه")
-                        }
-                        if (similarLookupMessage.isNotBlank()) {
-                            Text(similarLookupMessage, color = Gold, fontSize = 13.sp)
-                        }
+                    )
+                    .padding(horizontal = 22.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = entry.name,
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${if (entry.isVideo) "ویدیو" else "عکس"} · ${formatDate(entry.dateTaken)}",
+                        color = Color.White.copy(alpha = 0.76f),
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OverlayActionButton(
+                    text = if (showDetails) "بستن جزئیات" else "جزئیات",
+                    onClick = { showDetails = !showDetails }
+                )
+                OverlayActionButton(text = "بستن", onClick = onDismiss)
+            }
+
+            if (showDetails) {
+                MediaDetailsPanel(
+                    entry = entry,
+                    collections = collections,
+                    sensitive = sensitive,
+                    favorite = favorite,
+                    manualLabels = manualLabels,
+                    similarLookupBusy = similarLookupBusy,
+                    similarLookupMessage = similarLookupMessage,
+                    onAddToCollection = onAddToCollection,
+                    onToggleSensitive = onToggleSensitive,
+                    onToggleFavorite = onToggleFavorite,
+                    onAddManualTag = onAddManualTag,
+                    onRemoveManualTag = onRemoveManualTag,
+                    onFindSimilar = onFindSimilar,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(top = 82.dp, end = 8.dp, bottom = 10.dp)
+                        .fillMaxHeight()
+                        .width(370.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverlayActionButton(
+    text: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = Color.Black.copy(alpha = 0.46f),
+            contentColor = Color.White,
+            disabledContentColor = Color.White.copy(alpha = 0.35f)
+        ),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.42f))
+    ) {
+        Text(text, fontSize = 15.sp)
+    }
+}
+
+@Composable
+private fun FullscreenPhoto(entry: MediaEntry, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current.density
+    val decodeSize = remember(configuration.screenWidthDp, configuration.screenHeightDp, density) {
+        val screenWidth = (configuration.screenWidthDp * density).roundToInt().coerceAtLeast(640)
+        val screenHeight = (configuration.screenHeightDp * density).roundToInt().coerceAtLeast(360)
+        val maxSide = maxOf(screenWidth, screenHeight)
+        val factor = minOf(1.5f, 3072f / maxSide.toFloat())
+        Size(
+            (screenWidth * factor).roundToInt().coerceAtLeast(640),
+            (screenHeight * factor).roundToInt().coerceAtLeast(360)
+        )
+    }
+    val zoom = remember(entry.uri) { mutableStateOf(1f) }
+    val offset = remember(entry.uri) { mutableStateOf(Offset.Zero) }
+    val containerSize = remember(entry.uri) { mutableStateOf(IntSize.Zero) }
+
+    fun clampOffset(candidate: Offset, zoomValue: Float): Offset {
+        if (zoomValue <= 1f) return Offset.Zero
+        val width = containerSize.value.width.toFloat()
+        val height = containerSize.value.height.toFloat()
+        if (width <= 0f || height <= 0f) return candidate
+        val imageAspect = if (entry.width > 0 && entry.height > 0) {
+            entry.width.toFloat() / entry.height.toFloat()
+        } else {
+            width / height
+        }
+        val baseWidth: Float
+        val baseHeight: Float
+        if (imageAspect > width / height) {
+            baseWidth = width
+            baseHeight = width / imageAspect
+        } else {
+            baseHeight = height
+            baseWidth = height * imageAspect
+        }
+        val maxX = ((baseWidth * zoomValue - width) / 2f).coerceAtLeast(0f)
+        val maxY = ((baseHeight * zoomValue - height) / 2f).coerceAtLeast(0f)
+        return Offset(
+            candidate.x.coerceIn(-maxX, maxX),
+            candidate.y.coerceIn(-maxY, maxY)
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .background(Color.Black)
+            .clipToBounds()
+            .onSizeChanged { containerSize.value = it }
+            .pointerInput(entry.uri) {
+                detectTransformGestures { _, pan, gestureZoom, _ ->
+                    val newZoom = (zoom.value * gestureZoom).coerceIn(1f, 5f)
+                    zoom.value = newZoom
+                    offset.value = clampOffset(offset.value + pan, newZoom)
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        AsyncImage(
+            model = remember(entry.uri, decodeSize) {
+                ImageRequest.Builder(context)
+                    .data(Uri.parse(entry.uri))
+                    .size(decodeSize.width, decodeSize.height)
+                    .crossfade(false)
+                    .build()
+            },
+            contentDescription = entry.name,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(
+                    scaleX = zoom.value,
+                    scaleY = zoom.value,
+                    translationX = offset.value.x,
+                    translationY = offset.value.y
+                )
+        )
+        Surface(
+            color = Color.Black.copy(alpha = 0.62f),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OverlayActionButton(
+                    text = "−",
+                    enabled = zoom.value > 1.01f,
+                    onClick = {
+                        val newZoom = (zoom.value - 0.5f).coerceIn(1f, 5f)
+                        zoom.value = newZoom
+                        offset.value = clampOffset(offset.value, newZoom)
                     }
+                )
+                Text(
+                    text = "${(zoom.value * 100f).roundToInt()}٪",
+                    color = Color.White,
+                    fontSize = 15.sp
+                )
+                OverlayActionButton(
+                    text = "+",
+                    enabled = zoom.value < 4.99f,
+                    onClick = {
+                        val newZoom = (zoom.value + 0.5f).coerceIn(1f, 5f)
+                        zoom.value = newZoom
+                        offset.value = clampOffset(offset.value, newZoom)
+                    }
+                )
+                OverlayActionButton(
+                    text = "اندازهٔ اصلی",
+                    enabled = zoom.value > 1.01f || offset.value != Offset.Zero,
+                    onClick = {
+                        zoom.value = 1f
+                        offset.value = Offset.Zero
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaDetailsPanel(
+    entry: MediaEntry,
+    collections: List<ArchiveCollection>,
+    sensitive: Boolean,
+    favorite: Boolean,
+    manualLabels: List<String>,
+    similarLookupBusy: Boolean,
+    similarLookupMessage: String,
+    onAddToCollection: () -> Unit,
+    onToggleSensitive: (Boolean) -> Unit,
+    onToggleFavorite: (Boolean) -> Unit,
+    onAddManualTag: (String) -> Unit,
+    onRemoveManualTag: (String) -> Unit,
+    onFindSimilar: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        color = Panel,
+        shape = RoundedCornerShape(18.dp),
+        shadowElevation = 12.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("جزئیات", color = Gold, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            DetailLine("تاریخ", formatDate(entry.dateTaken))
+            DetailLine("نوع", if (entry.isVideo) "ویدیو" else "عکس")
+            DetailLine("اندازه", formatBytes(entry.sizeBytes))
+            if (entry.width > 0 && entry.height > 0) DetailLine("ابعاد", "${entry.width} × ${entry.height}")
+            if (entry.durationMs > 0) DetailLine("مدت", formatDuration(entry.durationMs))
+            if (!entry.analyzed) {
+                Text("تحلیل در صف پس‌زمینه است", color = Muted, fontSize = 15.sp)
+            } else if (entry.analysisError.isNotBlank()) {
+                Text("تحلیل این فایل انجام نشد", color = Gold, fontSize = 15.sp)
+            } else {
+                DetailLine("چهره‌ها", entry.faceCount.coerceAtLeast(0).toString())
+                if (entry.labels.isNotEmpty()) {
+                    Text("برچسب‌ها، دسته‌ها و مناسبت‌ها", color = Gold, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Text(entry.labels.joinToString("، "), color = Paper, fontSize = 15.sp)
                 }
             }
+            ManualTagsSection(
+                labels = manualLabels,
+                onAdd = onAddManualTag,
+                onRemove = onRemoveManualTag
+            )
+            Button(onClick = onAddToCollection, enabled = collections.isNotEmpty()) {
+                Text(if (collections.isEmpty()) "اول مجموعه بساز" else "افزودن به مجموعه")
+            }
+            OutlinedButton(onClick = { onToggleSensitive(!sensitive) }) {
+                Text(if (sensitive) "حذف علامت حساس" else "علامت‌گذاری حساس")
+            }
+            if (sensitive) {
+                Text(
+                    "حساس: در نمایش‌آور بی‌استفاده نشان داده نمی‌شود",
+                    color = Gold,
+                    fontSize = 13.sp
+                )
+            }
+            OutlinedButton(onClick = { onToggleFavorite(!favorite) }) {
+                Text(if (favorite) "حذف از علاقه‌مندی‌ها" else "افزودن به علاقه‌مندی‌ها")
+            }
+            if (favorite) {
+                Text(
+                    "علاقه‌مندی: در بخش علاقه‌مندی‌ها و اسلایدی آن نشان داده می‌شود",
+                    color = Mint,
+                    fontSize = 13.sp
+                )
+            }
+            OutlinedButton(onClick = onFindSimilar, enabled = !similarLookupBusy) {
+                Text(if (similarLookupBusy) "در حال بررسی…" else "موارد مشابه این رسانه")
+            }
+            if (similarLookupMessage.isNotBlank()) {
+                Text(similarLookupMessage, color = Gold, fontSize = 13.sp)
+            }
+            Spacer(modifier = Modifier.height(4.dp))
         }
     }
 }
@@ -1529,24 +1776,34 @@ private fun DetailLine(label: String, value: String) {    Column(verticalArrange
 }
 
 @Composable
-private fun VideoPlayer(uri: String, initialPositionMs: Long) {
+private fun VideoPlayer(uri: String, initialPositionMs: Long, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val player = remember(uri, initialPositionMs) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.parse(uri)))
-            prepare()
-            seekTo(initialPositionMs.coerceAtLeast(0L))
-            playWhenReady = false
-        }
+        ExoPlayer.Builder(context)
+            .setRenderersFactory(
+                DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+            )
+            .build().apply {
+                setMediaItem(MediaItem.fromUri(Uri.parse(uri)))
+                prepare()
+                seekTo(initialPositionMs.coerceAtLeast(0L))
+                playWhenReady = true
+            }
     }
     DisposableEffect(player) {
         onDispose { player.release() }
     }
     AndroidView(
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier.background(Color.Black),
         factory = { viewContext ->
             PlayerView(viewContext).apply {
                 useController = true
+                controllerShowTimeoutMs = 4500
+                controllerAutoShow = true
+                setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                setShutterBackgroundColor(android.graphics.Color.BLACK)
+                setKeepContentOnPlayerReset(true)
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 this.player = player
                 isFocusable = true
                 isFocusableInTouchMode = true

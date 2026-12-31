@@ -1,5 +1,6 @@
 package com.smartarchive.tv
 
+import android.graphics.ImageDecoder
 import android.service.dreams.DreamService
 import android.widget.ImageView
 import com.smartarchive.tv.data.ArchiveDatabase
@@ -60,15 +61,7 @@ class ScreensaverDream : DreamService() {
         val uri = playlist[index % playlist.size]
         index = (index + 1) % playlist.size
         loader.execute {
-            val bitmap = try {
-                contentResolver.loadThumbnail(
-                    android.net.Uri.parse(uri),
-                    android.util.Size(1920, 1080),
-                    null
-                )
-            } catch (_: Exception) {
-                null
-            }
+            val bitmap = decodeDreamImage(uri)
             mainHandler.post {
                 if (image !== currentImage || database !== db) return@post
                 if (bitmap == null) {
@@ -86,9 +79,34 @@ class ScreensaverDream : DreamService() {
         }
     }
 
+    private fun decodeDreamImage(uri: String): android.graphics.Bitmap? {
+        return try {
+            val source = ImageDecoder.createSource(
+                contentResolver,
+                android.net.Uri.parse(uri)
+            )
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val width = info.size.width
+                val height = info.size.height
+                val maxSide = maxOf(width, height)
+                if (maxSide > MAX_DECODE_SIDE) {
+                    val scale = MAX_DECODE_SIDE.toFloat() / maxSide
+                    decoder.setTargetSize(
+                        (width * scale).toInt().coerceAtLeast(1),
+                        (height * scale).toInt().coerceAtLeast(1)
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     companion object {
         private const val INTERVAL_MS = 12_000L
         private const val RETRY_MS = 60_000L
         private const val IMAGE_ALPHA = 150
+        private const val MAX_DECODE_SIDE = 1920
     }
 }

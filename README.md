@@ -4,8 +4,8 @@ A local-first photo and video archive built for Android TV, including the Netbox
 
 ## What is in this first version
 
-- D-pad-first gallery grouped by month, progressively paged for large libraries, with full-screen photo/video details and simple collections.
-- Browse media granted through Android's media library permission and folders explicitly selected from internal or USB storage.
+- D-pad-first gallery grouped by month, progressively paged for large libraries, with simple collections. Tapping a photo or video opens a true edge-to-edge full-screen viewer: photos are decoded at display resolution (with EXIF rotation) through Coil with pinch/zoom/reset controls and fit-to-screen framing, and videos play full-screen through Media3 ExoPlayer with hardware decoding, fit-to-screen aspect ratio and remote-friendly controls. Details and archive actions stay available in a collapsible side panel.
+- Browse media granted through Android's media library permission and folders explicitly selected from internal or USB storage. Gallery and section thumbnails use Coil with memory caching and proper video-frame decoding instead of provider thumbnails, and the idle screensaver decodes images directly at screen resolution.
 - Local face detection and image labels using bundled ML Kit models plus a bundled half-precision
   FaceNet-512 TensorFlow Lite model; no model download or account is required at runtime. Images
   are decoded up to 1280 px with EXIF rotation applied, faces are detected in accurate landmark

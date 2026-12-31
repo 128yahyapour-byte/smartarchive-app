@@ -271,28 +271,9 @@ private fun MemoryMediaCard(entry: MediaEntry, onClick: () -> Unit) {
 
 @Composable
 private fun MemoryPreview(uri: String?, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = null, uri) {
-        value = if (uri == null) {
-            null
-        } else {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.loadThumbnail(Uri.parse(uri), Size(420, 420), null)
-                }.getOrNull()
-            }
-        }
-    }
-    Box(modifier = modifier.background(Raised), contentAlignment = Alignment.Center) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap!!.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Text("خاطره", color = Muted, fontSize = 13.sp)
-        }
-    }
+    MediaImageThumbnail(
+        uri = uri,
+        modifier = modifier,
+        placeholderText = "خاطره"
+    )
 }

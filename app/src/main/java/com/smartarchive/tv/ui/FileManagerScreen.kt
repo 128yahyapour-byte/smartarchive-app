@@ -286,28 +286,13 @@ private fun FilePreviewDialog(entry: BrowserEntry, onDismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (entry.mimeType.startsWith("image/") || entry.mimeType.startsWith("video/")) {
-                    val bitmap by produceState<Bitmap?>(initialValue = null, entry.uri) {
-                        value = withContext(Dispatchers.IO) {
-                            runCatching {
-                                context.contentResolver.loadThumbnail(Uri.parse(entry.uri), Size(960, 540), null)
-                            }.getOrNull()
-                        }
-                    }
-                    Box(
-                        modifier = Modifier.fillMaxWidth().height(230.dp).background(Raised, RoundedCornerShape(12.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (bitmap != null) {
-                            Image(
-                                bitmap = bitmap!!.asImageBitmap(),
-                                contentDescription = entry.name,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Text("پیش‌نمایش ندارد", color = Muted, fontSize = 14.sp)
-                        }
-                    }
+                    MediaImageThumbnail(
+                        uri = entry.uri,
+                        modifier = Modifier.fillMaxWidth().height(230.dp),
+                        isVideo = entry.mimeType.startsWith("video/"),
+                        placeholderText = "پیش‌نمایش ندارد",
+                        contentScale = ContentScale.Fit
+                    )
                 }
                 Text("نوع: ${fileKind(entry)}", color = Paper, fontSize = 14.sp)
                 if (!entry.isDirectory) Text("اندازه: ${formatSize(entry.sizeBytes)}", color = Paper, fontSize = 14.sp)

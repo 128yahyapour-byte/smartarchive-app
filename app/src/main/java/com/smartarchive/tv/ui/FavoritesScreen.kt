@@ -176,28 +176,10 @@ private fun FavoriteCard(entry: MediaEntry, onClick: () -> Unit) {
 
 @Composable
 private fun FavoriteThumbnail(entry: MediaEntry, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = null, entry.uri) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                context.contentResolver.loadThumbnail(
-                    Uri.parse(entry.uri),
-                    Size(360, 360),
-                    null
-                )
-            }.getOrNull()
-        }
-    }
-    Box(modifier = modifier.background(Raised), contentAlignment = Alignment.Center) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap!!.asImageBitmap(),
-                contentDescription = entry.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Text(if (entry.isVideo) "ویدیو" else "عکس", color = Muted, fontSize = 14.sp)
-        }
-    }
+    MediaImageThumbnail(
+        uri = entry.uri,
+        modifier = modifier,
+        isVideo = entry.isVideo,
+        placeholderText = if (entry.isVideo) "ویدیو" else "عکس"
+    )
 }

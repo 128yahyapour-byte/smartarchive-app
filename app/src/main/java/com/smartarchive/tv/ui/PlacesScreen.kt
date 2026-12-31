@@ -345,30 +345,11 @@ private fun PlaceCard(place: PlaceSummary, onClick: () -> Unit) {
 
 @Composable
 private fun PlacePreview(uri: String?, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = null, uri) {
-        value = if (uri == null) {
-            null
-        } else {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.loadThumbnail(Uri.parse(uri), Size(420, 420), null)
-                }.getOrNull()
-            }
-        }
-    }
-    Box(modifier = modifier.background(Raised), contentAlignment = Alignment.Center) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap!!.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Text("مکان", color = Muted, fontSize = 15.sp)
-        }
-    }
+    MediaImageThumbnail(
+        uri = uri,
+        modifier = modifier,
+        placeholderText = "مکان"
+    )
 }
 
 @Composable
