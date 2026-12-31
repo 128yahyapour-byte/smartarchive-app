@@ -95,9 +95,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
-import coil.decode.VideoFrameDecoder
 import coil.request.ImageRequest
-import coil.size.Scale
 import com.smartarchive.tv.data.ArchiveCollection
 import com.smartarchive.tv.data.ArchiveCounts
 import com.smartarchive.tv.data.CameraGroup
@@ -114,6 +112,8 @@ import com.smartarchive.tv.data.DuplicateCleanupEligibility
 import com.smartarchive.tv.data.DuplicateCleanupState
 import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.MediaPage
+import com.smartarchive.tv.data.MediaTimelineBuilder
+import com.smartarchive.tv.data.MediaTimelineItem
 import com.smartarchive.tv.data.PersonCluster
 import com.smartarchive.tv.data.PersonFace
 import com.smartarchive.tv.data.PersonFacesPage
@@ -196,6 +196,7 @@ fun ArchiveScreen(
     onLoadMoreMedia: suspend () -> Unit,
     loadCollection: suspend (Long, Int) -> MediaPage,
     onLoadMorePeople: suspend () -> Unit,
+    onOpenPeople: () -> Unit,
     loadPersonFaces: suspend (Long, Int) -> PersonFacesPage,
     onRenamePerson: (Long, String) -> Unit,
     onMergePeople: (Long, Long) -> Unit,
@@ -208,6 +209,7 @@ fun ArchiveScreen(
     searchHasMore: Boolean,
     searchLoading: Boolean,
     onSearch: (SearchCriteria) -> Unit,
+    onOpenSearch: () -> Unit,
     onLoadMoreSearch: suspend () -> Unit,
     onCorrectLabels: (String, Map<String, String?>) -> Unit,
     videoSceneProgress: VideoSceneProgress,
@@ -309,6 +311,8 @@ fun ArchiveScreen(
     var currentPerson by remember { mutableStateOf<PersonCluster?>(null) }
     var currentCollection by remember { mutableStateOf<ArchiveCollection?>(null) }
     var collectionMedia by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
+    var collectionTimeline by remember { mutableStateOf<List<MediaTimelineItem>>(emptyList()) }
+    val collectionTimelineBuilder = remember { MediaTimelineBuilder() }
     var collectionHasMore by remember { mutableStateOf(false) }
     var selectedMedia by remember { mutableStateOf<MediaEntry?>(null) }
     var selectedMediaPositionMs by remember { mutableStateOf(0L) }
@@ -390,12 +394,25 @@ fun ArchiveScreen(
         val collectionId = currentCollection?.id
         if (collectionId == null) {
             collectionMedia = emptyList()
+            collectionTimeline = emptyList()
             collectionHasMore = false
         } else {
             val page = loadCollection(collectionId, 0)
+            val timeline = withContext(Dispatchers.Default) {
+                collectionTimelineBuilder.reset()
+                collectionTimelineBuilder.appendAll(page.entries)
+                collectionTimelineBuilder.snapshot()
+            }
             collectionMedia = page.entries
+            collectionTimeline = timeline
             collectionHasMore = page.hasMore
         }
+    }
+    LaunchedEffect(showPeople) {
+        if (showPeople) onOpenPeople()
+    }
+    LaunchedEffect(showSearch) {
+        if (showSearch) onOpenSearch()
     }
     LaunchedEffect(state.peopleRevision, currentPerson?.id) {
         if (currentPerson != null && state.people.none { it.id == currentPerson?.id }) currentPerson = null
@@ -992,6 +1009,7 @@ fun ArchiveScreen(
                 )
                 else -> {
                     val media = if (currentCollection != null) collectionMedia else state.media
+                    val timeline = if (currentCollection != null) collectionTimeline else state.mediaTimeline
                     if (media.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("این مجموعه هنوز عکسی ندارد", color = Muted, fontSize = 22.sp)
@@ -999,7 +1017,7 @@ fun ArchiveScreen(
                     } else {
                         val collectionId = currentCollection?.id
                         MediaTimeline(
-                            media = media,
+                            timelineItems = timeline,
                             hasMore = if (collectionId == null) state.mediaHasMore else collectionHasMore,
                             listKey = collectionId,
                             onLoadMore = {
@@ -1007,7 +1025,13 @@ fun ArchiveScreen(
                                     onLoadMoreMedia()
                                 } else {
                                     val page = loadCollection(collectionId, collectionMedia.size)
-                                    collectionMedia = collectionMedia + page.entries
+                                    val newMedia = collectionMedia + page.entries
+                                    val newTimeline = withContext(Dispatchers.Default) {
+                                        collectionTimelineBuilder.appendAll(page.entries)
+                                        collectionTimelineBuilder.snapshot()
+                                    }
+                                    collectionMedia = newMedia
+                                    collectionTimeline = newTimeline
                                     collectionHasMore = page.hasMore
                                 }
                             },
@@ -1189,7 +1213,7 @@ private fun CollectionsView(
 
 @Composable
 private fun MediaTimeline(
-    media: List<MediaEntry>,
+    timelineItems: List<MediaTimelineItem>,
     hasMore: Boolean,
     listKey: Long?,
     onLoadMore: suspend () -> Unit,
@@ -1197,21 +1221,15 @@ private fun MediaTimeline(
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(listKey) { listState.scrollToItem(0) }
-    LaunchedEffect(listState, media.size, hasMore, listKey) {
+    LaunchedEffect(listState, hasMore, listKey) {
         if (!hasMore) return@LaunchedEffect
         snapshotFlow {
             val layout = listState.layoutInfo
             val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
             lastVisible to layout.totalItemsCount
         }.filter { (lastVisible, totalItems) ->
-            totalItems > 0 && lastVisible >= totalItems - 4
+            totalItems > 0 && lastVisible >= totalItems - 8
         }.collect { onLoadMore() }
-    }
-    val dateFormat = remember { SimpleDateFormat("MMMM yyyy", Locale.forLanguageTag("fa-IR")) }
-    val groups = remember(media) {
-        media.groupBy { entry ->
-            if (entry.dateTaken > 0) dateFormat.format(Date(entry.dateTaken)) else "تاریخ نامشخص"
-        }.entries.toList()
     }
 
     LazyColumn(
@@ -1220,22 +1238,20 @@ private fun MediaTimeline(
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        groups.forEachIndexed { groupIndex, (month, entries) ->
-            item(key = "month-$groupIndex-$month") {
-                Text(
-                    text = month,
+        items(timelineItems, key = { it.key }) { item ->
+            when (item) {
+                is MediaTimelineItem.MonthHeader -> Text(
+                    text = item.label,
                     modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
                     color = Paper,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold
                 )
-            }
-            items(entries.chunked(6), key = { row -> "row-${row.firstOrNull()?.uri.orEmpty()}" }) { row ->
-                Row(
+                is MediaTimelineItem.Row -> Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    row.forEach { entry ->
+                    item.entries.forEach { entry ->
                         MediaCard(entry = entry, onClick = { onOpen(entry) })
                     }
                 }
@@ -1258,7 +1274,7 @@ private fun MediaCard(entry: MediaEntry, onClick: () -> Unit) {
             )
             .clickable { onClick() }
     ) {
-        MediaThumbnail(entry = entry, targetSize = 420, modifier = Modifier.fillMaxSize())
+        MediaThumbnail(entry = entry, modifier = Modifier.fillMaxSize())
         if (entry.isVideo) {
             Surface(
                 color = Ink.copy(alpha = 0.82f),
@@ -1296,18 +1312,10 @@ private fun FocusCard(
 }
 
 @Composable
-private fun MediaThumbnail(entry: MediaEntry, targetSize: Int, modifier: Modifier = Modifier) {
+private fun MediaThumbnail(entry: MediaEntry, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val model = remember(entry.uri, targetSize, entry.isVideo) {
-        ImageRequest.Builder(context)
-            .data(Uri.parse(entry.uri))
-            .size(targetSize, targetSize)
-            .scale(Scale.FILL)
-            .crossfade(true)
-            .apply {
-                if (entry.isVideo) decoderFactory(VideoFrameDecoder.Factory())
-            }
-            .build()
+    val model = remember(entry.uri, entry.isVideo) {
+        thumbnailModel(context, entry.uri, entry.isVideo)
     }
     Box(
         modifier = modifier.background(Raised),
@@ -2374,7 +2382,7 @@ private fun SearchResultCard(
 ) {
     FocusCard(onClick = onOpen, modifier = Modifier.fillMaxWidth().height(296.dp)) {
         Column {
-            MediaThumbnail(result.entry, targetSize = 360, modifier = Modifier.fillMaxWidth().height(116.dp))
+            MediaThumbnail(result.entry, modifier = Modifier.fillMaxWidth().height(116.dp))
             Text(
                 result.entry.name,
                 modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp),
@@ -2739,7 +2747,7 @@ private fun VideoScenesView(
 private fun VideoSceneVideoCard(video: VideoSceneVideo, onClick: () -> Unit) {
     FocusCard(onClick = onClick, modifier = Modifier.fillMaxWidth().height(222.dp)) {
         Column {
-            MediaThumbnail(video.media, targetSize = 320, modifier = Modifier.fillMaxWidth().height(132.dp))
+            MediaThumbnail(video.media, modifier = Modifier.fillMaxWidth().height(132.dp))
             Text(
                 video.media.name,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -3129,7 +3137,7 @@ private fun SimilarMediaItemCard(
                     Modifier.fillMaxWidth().height(116.dp)
                 )
             } else {
-                MediaThumbnail(item.media, targetSize = 320, modifier = Modifier.fillMaxWidth().height(116.dp))
+                MediaThumbnail(item.media, modifier = Modifier.fillMaxWidth().height(116.dp))
             }
             Text(
                 item.media.name,

@@ -29,10 +29,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.smartarchive.tv.ui.ArchiveScreen
 import com.smartarchive.tv.ui.ArchiveViewModel
 import com.smartarchive.tv.ui.SmartArchiveTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -42,10 +46,19 @@ class MainActivity : ComponentActivity() {
     private val viewModel: ArchiveViewModel by viewModels {
         ArchiveViewModel.Factory(application)
     }
+    private var hasResumedOnce = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installCrashLogger()
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    delay(15_000)
+                    viewModel.refreshPeriodic()
+                }
+            }
+        }
         setContent {
             SmartArchiveTheme {
                 val context = LocalContext.current
@@ -207,10 +220,6 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(Unit) {
                     viewModel.resumeConfiguredSources()
-                    while (true) {
-                        delay(15_000)
-                        viewModel.refresh()
-                    }
                 }
 
                 ArchiveScreen(
@@ -228,6 +237,7 @@ class MainActivity : ComponentActivity() {
                     loadCollection = viewModel::mediaInCollection,
                     onLoadMorePeople = viewModel::loadMorePeople,
                     loadPersonFaces = viewModel::personFaces,
+                    onOpenPeople = { viewModel.openPeople() },
                     onRenamePerson = viewModel::renamePerson,
                     onMergePeople = viewModel::mergePeople,
                     onSplitFaces = viewModel::splitFaces,
@@ -239,6 +249,7 @@ class MainActivity : ComponentActivity() {
                     searchHasMore = state.searchHasMore,
                     searchLoading = state.searchLoading,
                     onSearch = viewModel::search,
+                    onOpenSearch = { viewModel.refreshSearchOptions() },
                     onLoadMoreSearch = viewModel::loadMoreSearch,
                     onCorrectLabels = viewModel::correctLabels,
                     videoSceneProgress = state.videoSceneProgress,
@@ -332,6 +343,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.invalidateDuplicateCleanupEligibility()
+        if (hasResumedOnce) viewModel.refreshPeriodic()
+        hasResumedOnce = true
     }
 
     /**

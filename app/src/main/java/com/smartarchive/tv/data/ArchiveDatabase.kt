@@ -13,7 +13,11 @@ import java.util.GregorianCalendar
 import java.util.Locale
 import kotlin.math.sqrt
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 18) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 19) {
+    init {
+        setWriteAheadLoggingEnabled(true)
+    }
+
     private data class ExistingFace(
         val id: Long,
         val left: Float,
@@ -38,6 +42,13 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         val assetId: String,
         val visualHash: String,
         val exactHash: String?
+    )
+
+    private data class VideoSceneExtra(
+        val sceneCount: Int,
+        val complete: Boolean,
+        val nextSampleMs: Long,
+        val error: String
     )
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -143,6 +154,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         createMemoriesTables(db)
         createAutoBackupTables(db)
         createCameraTables(db)
+        createPerformanceIndexes(db)
         db.execSQL("PRAGMA foreign_keys=ON")
     }
 
@@ -167,6 +179,26 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         if (oldVersion < 16) upgradeFaceRecognition(db)
         if (oldVersion < 17) upgradeVisualLabels(db)
         if (oldVersion < 18) createCameraTables(db)
+        if (oldVersion < 19) createPerformanceIndexes(db)
+    }
+
+    private fun createPerformanceIndexes(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS media_date_uri_idx ON media(date_taken DESC, uri ASC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS media_favorite_date_idx ON media(favorite, date_taken DESC, uri ASC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS media_sensitive_uri_idx ON media(sensitive, uri)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS media_memory_scanned_idx ON media(memory_scanned, uri)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS media_camera_scanned_idx ON media(camera_scanned, uri)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS media_place_date_idx ON media(place_id, date_taken DESC, uri ASC)")
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS media_place_progress_idx " +
+                "ON media(place_scanned, place_id, latitude, date_taken, mime_type, uri)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS media_analysis_state_idx " +
+                "ON media(analyzed, faces_indexed, face_embedding_model, label_model)"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS memory_days_year_idx ON memory_days(year, media_uri)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS similarity_media_complete_idx ON similarity_media(complete, media_uri)")
     }
     private fun createCameraTables(db: SQLiteDatabase) {
         val columns = mutableListOf<String>()
@@ -712,12 +744,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     }
 
     fun nextUnanalyzed(): MediaEntry? = readableDatabase.rawQuery(
-        """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
-            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
-            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
-            FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
+        """SELECT $MEDIA_COLUMNS
+            FROM media m
             WHERE m.analyzed=0 OR m.faces_indexed=0 OR m.face_embedding_model<>? OR m.label_model<>?
-            GROUP BY m.uri
             ORDER BY CASE WHEN m.analyzed=1 AND EXISTS (
                 SELECT 1 FROM person_faces f WHERE f.media_uri=m.uri AND f.reviewed=1
             ) THEN 0 ELSE 1 END, m.date_taken ASC LIMIT 1""",
@@ -1177,22 +1206,43 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         val rows = readableDatabase.rawQuery(
             """SELECT p.id, p.name, COUNT(f.id),
                 SUM(CASE WHEN f.reviewed=0 OR TRIM(p.name)='' THEN 1 ELSE 0 END),
-                (SELECT id FROM person_faces WHERE person_id=p.id ORDER BY reviewed ASC, id ASC LIMIT 1),
-                AVG(CASE WHEN f.confidence>0 THEN f.confidence ELSE NULL END)
+                AVG(CASE WHEN f.confidence>0 THEN f.confidence ELSE NULL END),
+                pf.id, pf.media_uri, m.name, pf.left_norm, pf.top_norm, pf.right_norm,
+                pf.bottom_norm, pf.person_id, pf.confidence, pf.reviewed
                 FROM people p JOIN person_faces f ON f.person_id=p.id
+                LEFT JOIN person_faces pf ON pf.id = (
+                    SELECT id FROM person_faces WHERE person_id=p.id ORDER BY reviewed ASC, id ASC LIMIT 1
+                )
+                LEFT JOIN media m ON m.uri=pf.media_uri
                 GROUP BY p.id ORDER BY 4 DESC, p.id DESC LIMIT ? OFFSET ?""",
             arrayOf((safeLimit + 1).toString(), offset.coerceAtLeast(0).toString())
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
+                    val preview = if (cursor.isNull(5) || cursor.isNull(7)) {
+                        null
+                    } else {
+                        PersonFace(
+                            id = cursor.getLong(5),
+                            mediaUri = cursor.getString(6),
+                            mediaName = cursor.getString(7),
+                            left = cursor.getFloat(8),
+                            top = cursor.getFloat(9),
+                            right = cursor.getFloat(10),
+                            bottom = cursor.getFloat(11),
+                            personId = cursor.getLong(12),
+                            confidence = cursor.getFloat(13),
+                            reviewed = cursor.getInt(14) != 0
+                        )
+                    }
                     add(
                         PersonCluster(
                             id = cursor.getLong(0),
                             name = cursor.getString(1),
                             faceCount = cursor.getInt(2),
                             reviewCount = cursor.getInt(3),
-                            preview = if (cursor.isNull(4)) null else personFaceById(cursor.getLong(4)),
-                            averageConfidence = if (cursor.isNull(5)) 0f else cursor.getFloat(5)
+                            preview = preview,
+                            averageConfidence = if (cursor.isNull(4)) 0f else cursor.getFloat(4)
                         )
                     )
                 }
@@ -1449,52 +1499,58 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             args += it.toString()
         }
         when (criteria.mediaType) {
-            "image" -> where += "m.mime_type LIKE 'image/%'"
-            "video" -> where += "m.mime_type LIKE 'video/%'"
+            "image" -> where += "m.mime_type >= 'image/' AND m.mime_type < 'image0'"
+            "video" -> where += "m.mime_type >= 'video/' AND m.mime_type < 'video0'"
         }
 
         val safeLimit = limit.coerceAtLeast(1)
-        val sql = """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
-            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
-            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
-            FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
+        val sql = """SELECT $MEDIA_COLUMNS FROM media m
             WHERE ${where.joinToString(" AND ").ifBlank { "1=1" }}
-            GROUP BY m.uri ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?"""
+            ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?"""
         args += listOf((safeLimit + 1).toString(), offset.coerceAtLeast(0).toString())
-        val rows = readableDatabase.rawQuery(sql, args.toTypedArray()).use { cursor ->
-            buildList {
+        val rawEntries = readRawMediaEntries(sql, args.toTypedArray())
+        val entries = attachLabels(rawEntries.take(safeLimit))
+        val peopleByUri = peopleForUris(entries.map { it.uri })
+        val rows = entries.map { entry ->
+            val matchedTags = entry.labels.filter { label ->
+                (criteria.label != null && label.equals(criteria.label, ignoreCase = true)) ||
+                    (query.isNotEmpty() && label.contains(query, ignoreCase = true))
+            }
+            val matchedPeople = (peopleByUri[entry.uri] ?: emptyList())
+                .filter { person ->
+                    criteria.personId == person.first ||
+                        (query.isNotEmpty() && person.second.contains(query, ignoreCase = true))
+                }
+                .map { it.second }
+            SearchMediaResult(
+                entry = entry,
+                matchedTags = matchedTags,
+                matchedPeople = matchedPeople,
+                matchedByFileName = query.isNotEmpty() && entry.name.contains(query, ignoreCase = true)
+            )
+        }
+        return SearchMediaPage(rows, rawEntries.size > safeLimit)
+    }
+
+    private fun peopleForUris(uris: List<String>): Map<String, List<Pair<Long, String>>> {
+        if (uris.isEmpty()) return emptyMap()
+        val peopleByUri = HashMap<String, MutableList<Pair<Long, String>>>()
+        uris.distinct().chunked(200).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            readableDatabase.rawQuery(
+                """SELECT DISTINCT f.media_uri, p.id, p.name FROM person_faces f
+                    JOIN people p ON p.id=f.person_id
+                    WHERE f.media_uri IN ($placeholders) AND TRIM(p.name)<>''
+                    ORDER BY p.name COLLATE NOCASE""",
+                chunk.toTypedArray()
+            ).use { cursor ->
                 while (cursor.moveToNext()) {
-                    val entry = cursor.toMediaEntry()
-                    val matchedTags = entry.labels.filter { label ->
-                        (criteria.label != null && label.equals(criteria.label, ignoreCase = true)) ||
-                            (query.isNotEmpty() && label.contains(query, ignoreCase = true))
-                    }
-                    add(
-                        SearchMediaResult(
-                            entry = entry,
-                            matchedTags = matchedTags,
-                            matchedPeople = matchingPeople(entry.uri, criteria, query),
-                            matchedByFileName = query.isNotEmpty() && entry.name.contains(query, ignoreCase = true)
-                        )
-                    )
+                    peopleByUri.getOrPut(cursor.getString(0)) { mutableListOf() }
+                        .add(cursor.getLong(1) to cursor.getString(2))
                 }
             }
         }
-        return SearchMediaPage(rows.take(safeLimit), rows.size > safeLimit)
-    }
-
-    private fun matchingPeople(mediaUri: String, criteria: SearchCriteria, query: String): List<String> = readableDatabase.rawQuery(
-        """SELECT DISTINCT p.id, p.name FROM person_faces f JOIN people p ON p.id=f.person_id
-            WHERE f.media_uri=? AND TRIM(p.name)<>'' ORDER BY p.name COLLATE NOCASE""",
-        arrayOf(mediaUri)
-    ).use { cursor ->
-        buildList {
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(0)
-                val name = cursor.getString(1)
-                if (criteria.personId == id || (query.isNotEmpty() && name.contains(query, ignoreCase = true))) add(name)
-            }
-        }
+        return peopleByUri
     }
 
     fun correctLabels(mediaUri: String, corrections: Map<String, String?>) {
@@ -1535,15 +1591,83 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         }
     }
 
-    fun mediaPage(offset: Int = 0, limit: Int = 200): MediaPage = readMediaPage(
-        """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
-            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
-            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
-            FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
-            GROUP BY m.uri ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
-        arrayOf((limit + 1).toString(), offset.coerceAtLeast(0).toString()),
+    fun mediaPage(offset: Int = 0, limit: Int = 200): MediaPage = readMediaRows(
+        """SELECT $MEDIA_COLUMNS FROM media m
+            ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
+        arrayOf((limit.coerceAtLeast(1) + 1).toString(), offset.coerceAtLeast(0).toString()),
         limit
     )
+
+    /**
+     * Keyset pagination for the main gallery: avoids the growing OFFSET scan on huge archives.
+     */
+    fun mediaPageAfter(afterDateTaken: Long, afterUri: String, limit: Int = 200): MediaPage {
+        val safeLimit = limit.coerceAtLeast(1)
+        val sameDate = readRawMediaEntries(
+            """SELECT $MEDIA_COLUMNS FROM media m
+                WHERE m.date_taken=? AND m.uri>? ORDER BY m.uri ASC LIMIT ?""",
+            arrayOf(afterDateTaken.toString(), afterUri, (safeLimit + 1).toString())
+        )
+        if (sameDate.size > safeLimit) {
+            return MediaPage(attachLabels(sameDate.take(safeLimit)), hasMore = true)
+        }
+        val remaining = safeLimit + 1 - sameDate.size
+        val older = readRawMediaEntries(
+            """SELECT $MEDIA_COLUMNS FROM media m
+                WHERE m.date_taken<? ORDER BY m.date_taken DESC, m.uri ASC LIMIT ?""",
+            arrayOf(afterDateTaken.toString(), remaining.toString())
+        )
+        val combined = ArrayList<MediaEntry>(sameDate.size + older.size)
+        combined.addAll(sameDate)
+        combined.addAll(older)
+        return MediaPage(
+            entries = attachLabels(combined.take(safeLimit)),
+            hasMore = combined.size > safeLimit
+        )
+    }
+
+    private fun readRawMediaEntries(sql: String, args: Array<String>): List<MediaEntry> =
+        readableDatabase.rawQuery(sql, args).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(cursor.toMediaEntry())
+            }
+        }
+
+    private fun readMediaRows(sql: String, args: Array<String>, limit: Int): MediaPage {
+        val safeLimit = limit.coerceAtLeast(1)
+        val rows = readRawMediaEntries(sql, args)
+        return MediaPage(
+            entries = attachLabels(rows.take(safeLimit)),
+            hasMore = rows.size > safeLimit
+        )
+    }
+
+    private fun attachLabels(entries: List<MediaEntry>): List<MediaEntry> {
+        if (entries.isEmpty()) return entries
+        val labelsByUri = labelsForUris(entries.map { it.uri })
+        if (labelsByUri.isEmpty()) return entries
+        return entries.map { entry ->
+            val labels = labelsByUri[entry.uri]
+            if (labels == null) entry else entry.copy(labels = labels)
+        }
+    }
+
+    private fun labelsForUris(uris: List<String>): Map<String, List<String>> {
+        if (uris.isEmpty()) return emptyMap()
+        val labelsByUri = HashMap<String, MutableList<String>>()
+        uris.distinct().chunked(200).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            readableDatabase.rawQuery(
+                "SELECT media_uri, label FROM tags WHERE media_uri IN ($placeholders)",
+                chunk.toTypedArray()
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    labelsByUri.getOrPut(cursor.getString(0)) { mutableListOf() }.add(cursor.getString(1))
+                }
+            }
+        }
+        return labelsByUri
+    }
 
     fun collections(): List<ArchiveCollection> = readableDatabase.rawQuery(
         """SELECT c.id, c.name, COUNT(cm.media_uri)
@@ -1582,31 +1706,20 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         )
     }
 
-    fun mediaInCollectionPage(collectionId: Long, offset: Int = 0, limit: Int = 200): MediaPage = readMediaPage(
-        """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
-            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
-            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
-            FROM media m JOIN collection_media cm ON cm.media_uri=m.uri
-            LEFT JOIN tags t ON t.media_uri=m.uri
-            WHERE cm.collection_id=? GROUP BY m.uri ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
-        arrayOf(collectionId.toString(), (limit + 1).toString(), offset.coerceAtLeast(0).toString()),
+    fun mediaInCollectionPage(collectionId: Long, offset: Int = 0, limit: Int = 200): MediaPage = readMediaRows(
+        """SELECT $MEDIA_COLUMNS FROM media m
+            JOIN collection_media cm ON cm.media_uri=m.uri
+            WHERE cm.collection_id=? ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
+        arrayOf(collectionId.toString(), (limit.coerceAtLeast(1) + 1).toString(), offset.coerceAtLeast(0).toString()),
         limit
     )
 
-    private fun readMediaPage(sql: String, args: Array<String>, limit: Int): MediaPage = readableDatabase.rawQuery(sql, args).use { cursor ->
-        val rows = buildList {
-            while (cursor.moveToNext()) add(cursor.toMediaEntry())
-        }
-        MediaPage(
-            entries = rows.take(limit.coerceAtLeast(1)),
-            hasMore = rows.size > limit.coerceAtLeast(1)
-        )
-    }
+    private fun readMediaPage(sql: String, args: Array<String>, limit: Int): MediaPage = readMediaRows(sql, args, limit)
 
     fun counts(): ArchiveCounts {
         val mediaCount = scalar("SELECT COUNT(*) FROM media")
         val pendingAnalysis = scalar(
-            "SELECT COUNT(*) FROM media WHERE analyzed=0 OR faces_indexed=0 OR face_embedding_model<>$FACE_EMBEDDING_MODEL_VERSION OR label_model<>$VISUAL_LABEL_MODEL_VERSION"
+            "SELECT COUNT(*) FROM media INDEXED BY media_analysis_state_idx WHERE analyzed=0 OR faces_indexed=0 OR face_embedding_model<>$FACE_EMBEDDING_MODEL_VERSION OR label_model<>$VISUAL_LABEL_MODEL_VERSION"
         )
         val pendingDirs = scalar("SELECT COUNT(*) FROM scan_dirs WHERE scanned=0")
         val pendingStore = scalar("SELECT COUNT(*) FROM scan_state WHERE done=0")
@@ -1636,18 +1749,26 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
 
     fun hasPendingWork(): Boolean {
-        val counts = counts()
+        val pendingAnalysis = scalar(
+            "SELECT EXISTS(SELECT 1 FROM media INDEXED BY media_analysis_state_idx WHERE analyzed=0 OR faces_indexed=0 " +
+                "OR face_embedding_model<>$FACE_EMBEDDING_MODEL_VERSION " +
+                "OR label_model<>$VISUAL_LABEL_MODEL_VERSION)"
+        )
+        if (pendingAnalysis > 0) return true
+        val pendingScan = scalar("SELECT EXISTS(SELECT 1 FROM scan_dirs WHERE scanned=0)") +
+            scalar("SELECT EXISTS(SELECT 1 FROM scan_state WHERE done=0)")
+        if (pendingScan > 0) return true
         val pendingScenes = !isVideoSceneProcessingPaused() && scalar(
-            """SELECT COUNT(*) FROM media m LEFT JOIN video_scene_state s ON s.media_uri=m.uri
-                WHERE m.mime_type LIKE 'video/%' AND COALESCE(s.complete, 0)=0"""
+            """SELECT EXISTS(SELECT 1 FROM media m LEFT JOIN video_scene_state s ON s.media_uri=m.uri
+                WHERE m.mime_type >= 'video/' AND m.mime_type < 'video0'
+                AND COALESCE(s.complete, 0)=0)"""
         ) > 0
+        if (pendingScenes) return true
         val pendingSimilarityMedia = scalar(
-            """SELECT COUNT(*) FROM media m LEFT JOIN similarity_media s ON s.media_uri=m.uri
-                WHERE s.media_uri IS NULL OR s.complete=0"""
+            "SELECT (SELECT COUNT(*) FROM media) > (SELECT COUNT(*) FROM similarity_media WHERE complete=1)"
         ) > 0
-        val pendingSimilarityScenes = scalar("SELECT COUNT(*) FROM video_scenes WHERE similarity_indexed=0") > 0
-        return counts.pendingAnalysis > 0 || counts.pendingScan > 0 || pendingScenes ||
-            pendingSimilarityMedia || pendingSimilarityScenes
+        if (pendingSimilarityMedia) return true
+        return scalar("SELECT EXISTS(SELECT 1 FROM video_scenes WHERE similarity_indexed=0)") > 0
     }
 
     fun setVideoSceneProcessingPaused(paused: Boolean) {
@@ -1668,7 +1789,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     ).use { cursor -> cursor.moveToFirst() && cursor.getInt(0) != 0 }
 
     fun videoSceneProgress(): VideoSceneProgress {
-        val totalVideos = scalar("SELECT COUNT(*) FROM media WHERE mime_type LIKE 'video/%'")
+        val totalVideos = scalar("SELECT COUNT(*) FROM media WHERE mime_type >= 'video/' AND mime_type < 'video0'")
         val completedVideos = scalar("SELECT COUNT(*) FROM video_scene_state WHERE complete=1")
         val sceneCount = scalar("SELECT COUNT(*) FROM video_scenes")
         return VideoSceneProgress(
@@ -1683,7 +1804,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         """SELECT m.uri, MAX(m.duration_ms, COALESCE(s.duration_ms, 0)),
             COALESCE(s.next_sample_ms, 0), COALESCE(s.last_scene_ms, -1), s.previous_signature
             FROM media m LEFT JOIN video_scene_state s ON s.media_uri=m.uri
-            WHERE m.mime_type LIKE 'video/%' AND COALESCE(s.complete, 0)=0
+            WHERE m.mime_type >= 'video/' AND m.mime_type < 'video0' AND COALESCE(s.complete, 0)=0
             ORDER BY m.date_taken DESC, m.uri ASC LIMIT 1""",
         null
     ).use { cursor ->
@@ -1779,33 +1900,41 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
 
     fun videoSceneVideosPage(offset: Int = 0, limit: Int = 32): VideoSceneVideosPage {
         val safeLimit = limit.coerceAtLeast(1)
-        val rows = readableDatabase.rawQuery(
-            """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
-                m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
-                COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed,
+        val mediaRows = ArrayList<MediaEntry>()
+        val extras = ArrayList<VideoSceneExtra>()
+        readableDatabase.rawQuery(
+            """SELECT $MEDIA_COLUMNS,
                 (SELECT COUNT(*) FROM video_scenes v WHERE v.media_uri=m.uri),
                 COALESCE(s.complete, 0), COALESCE(s.next_sample_ms, 0), COALESCE(s.error, '')
-                FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
-                LEFT JOIN video_scene_state s ON s.media_uri=m.uri
-                WHERE m.mime_type LIKE 'video/%' GROUP BY m.uri
+                FROM media m LEFT JOIN video_scene_state s ON s.media_uri=m.uri
+                WHERE m.mime_type >= 'video/' AND m.mime_type < 'video0'
                 ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
             arrayOf((safeLimit + 1).toString(), offset.coerceAtLeast(0).toString())
         ).use { cursor ->
-            buildList {
-                while (cursor.moveToNext()) {
-                    add(
-                        VideoSceneVideo(
-                            media = cursor.toMediaEntry(),
-                            sceneCount = cursor.getInt(14),
-                            complete = cursor.getInt(15) != 0,
-                            nextSampleMs = cursor.getLong(16),
-                            error = cursor.getString(17)
-                        )
+            while (cursor.moveToNext()) {
+                mediaRows.add(cursor.toMediaEntry())
+                extras.add(
+                    VideoSceneExtra(
+                        sceneCount = cursor.getInt(14),
+                        complete = cursor.getInt(15) != 0,
+                        nextSampleMs = cursor.getLong(16),
+                        error = cursor.getString(17)
                     )
-                }
+                )
             }
         }
-        return VideoSceneVideosPage(rows.take(safeLimit), rows.size > safeLimit)
+        val pageEntries = attachLabels(mediaRows.take(safeLimit))
+        val rows = pageEntries.mapIndexed { index, entry ->
+            val extra = extras[index]
+            VideoSceneVideo(
+                media = entry,
+                sceneCount = extra.sceneCount,
+                complete = extra.complete,
+                nextSampleMs = extra.nextSampleMs,
+                error = extra.error
+            )
+        }
+        return VideoSceneVideosPage(rows, mediaRows.size > safeLimit)
     }
 
     fun videoScenesPage(videoUri: String, offset: Int = 0, limit: Int = 48): VideoScenePage {
@@ -1827,7 +1956,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     fun nextSimilarityMediaTask(): SimilarityMediaTask? = readableDatabase.rawQuery(
         """SELECT m.uri, m.mime_type FROM media m LEFT JOIN similarity_media s ON s.media_uri=m.uri
             WHERE s.media_uri IS NULL OR s.complete=0
-            ORDER BY CASE WHEN m.mime_type LIKE 'image/%' THEN 0 ELSE 1 END, m.date_taken ASC, m.uri ASC LIMIT 1""",
+            ORDER BY CASE WHEN m.mime_type >= 'image/' AND m.mime_type < 'image0' THEN 0 ELSE 1 END,
+                m.date_taken ASC, m.uri ASC LIMIT 1""",
         null
     ).use { cursor ->
         if (cursor.moveToFirst()) SimilarityMediaTask(cursor.getString(0), cursor.getString(1)) else null
@@ -2771,20 +2901,28 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     }
 
     fun placeProgress(): PlaceProgress {
-        val imagesTotal = scalar("SELECT COUNT(*) FROM media WHERE mime_type LIKE 'image/%'")
-        val imagesScanned = scalar("SELECT COUNT(*) FROM media WHERE mime_type LIKE 'image/%' AND place_scanned=1")
+        val totalPlaces = scalar("SELECT COUNT(*) FROM places")
+        val imagesTotal = scalar(
+            "SELECT COUNT(*) FROM media WHERE mime_type >= 'image/' AND mime_type < 'image0'"
+        )
+        val imagesScanned = scalar(
+            "SELECT COUNT(*) FROM media WHERE mime_type >= 'image/' AND mime_type < 'image0' AND place_scanned=1"
+        )
         val imagesLocated = scalar("SELECT COUNT(*) FROM media WHERE place_scanned=1 AND latitude IS NOT NULL")
         val assignedCount = scalar("SELECT COUNT(*) FROM media WHERE place_id IS NOT NULL")
         val pendingAssign = scalar(
             "SELECT COUNT(*) FROM media WHERE place_scanned=1 AND latitude IS NOT NULL AND place_id IS NULL"
         )
-        val pendingSuggest = scalar(
-            """SELECT COUNT(*) FROM media WHERE place_scanned=1 AND latitude IS NULL AND place_id IS NULL
-                AND date_taken>0 AND (SELECT COUNT(*) FROM places)>0 AND NOT EXISTS (
-                    SELECT 1 FROM place_suggestions s WHERE s.media_uri=media.uri
-                )"""
-        )
-        val totalPlaces = scalar("SELECT COUNT(*) FROM places")
+        val pendingSuggest = if (totalPlaces == 0) {
+            0
+        } else {
+            scalar(
+                """SELECT COUNT(*) FROM media m WHERE m.place_scanned=1 AND m.latitude IS NULL
+                    AND m.place_id IS NULL AND m.date_taken>0 AND NOT EXISTS (
+                        SELECT 1 FROM place_suggestions s WHERE s.media_uri=m.uri
+                    )"""
+            )
+        }
         return PlaceProgress(
             imagesTotal = imagesTotal,
             imagesScanned = imagesScanned,
@@ -2802,7 +2940,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     }
 
     fun nextPlaceExifBatch(limit: Int): List<String> = readableDatabase.rawQuery(
-        "SELECT uri FROM media WHERE mime_type LIKE 'image/%' AND place_scanned=0 ORDER BY uri LIMIT ?",
+        "SELECT uri FROM media WHERE mime_type >= 'image/' AND mime_type < 'image0' AND place_scanned=0 ORDER BY uri LIMIT ?",
         arrayOf(limit.toString())
     ).use { cursor ->
         buildList {
@@ -2980,14 +3118,10 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         return PlacesPage(slice.take(safeLimit), slice.size > safeLimit)
     }
 
-    fun placeMediaPage(placeId: Long, offset: Int = 0, limit: Int = 48): MediaPage = readMediaPage(
-        """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
-            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
-            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
-            FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
-            WHERE m.place_id=? GROUP BY m.uri
-            ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
-        arrayOf(placeId.toString(), (limit + 1).toString(), offset.coerceAtLeast(0).toString()),
+    fun placeMediaPage(placeId: Long, offset: Int = 0, limit: Int = 48): MediaPage = readMediaRows(
+        """SELECT $MEDIA_COLUMNS FROM media m
+            WHERE m.place_id=? ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
+        arrayOf(placeId.toString(), (limit.coerceAtLeast(1) + 1).toString(), offset.coerceAtLeast(0).toString()),
         limit
     )
 
@@ -3206,8 +3340,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             args += it.toString()
         }
         when (criteria.mediaType) {
-            "image" -> where += "m.mime_type LIKE 'image/%'"
-            "video" -> where += "m.mime_type LIKE 'video/%'"
+            "image" -> where += "m.mime_type >= 'image/' AND m.mime_type < 'image0'"
+            "video" -> where += "m.mime_type >= 'video/' AND m.mime_type < 'video0'"
         }
         return where.joinToString(" AND ").ifBlank { "1=1" } to args.toTypedArray()
     }
@@ -3231,7 +3365,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     }
 
     fun favoriteUris(): List<String> = readableDatabase.rawQuery(
-        "SELECT uri FROM media WHERE favorite=1 ORDER BY uri",
+        "SELECT uri FROM media WHERE favorite=1",
         null
     ).use { cursor ->
         buildList {
@@ -3244,14 +3378,10 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         null
     ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
 
-    fun favoriteMediaPage(offset: Int = 0, limit: Int = 48): MediaPage = readMediaPage(
-        """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
-            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
-            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
-            FROM media m LEFT JOIN tags t ON t.media_uri=m.uri
-            WHERE m.favorite=1 GROUP BY m.uri
-            ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
-        arrayOf((limit + 1).toString(), offset.coerceAtLeast(0).toString()),
+    fun favoriteMediaPage(offset: Int = 0, limit: Int = 48): MediaPage = readMediaRows(
+        """SELECT $MEDIA_COLUMNS FROM media m
+            WHERE m.favorite=1 ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
+        arrayOf((limit.coerceAtLeast(1) + 1).toString(), offset.coerceAtLeast(0).toString()),
         limit
     )
 
@@ -3352,15 +3482,10 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         }
     }
 
-    fun memoryMediaPage(year: Int, offset: Int = 0, limit: Int = 48): MediaPage = readMediaPage(
-        """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
-            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
-            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
-            FROM memory_days d JOIN media m ON m.uri=d.media_uri
-            LEFT JOIN tags t ON t.media_uri=m.uri
-            WHERE d.year=? GROUP BY m.uri
-            ORDER BY m.date_taken ASC LIMIT ? OFFSET ?""",
-        arrayOf(year.toString(), (limit + 1).toString(), offset.coerceAtLeast(0).toString()),
+    fun memoryMediaPage(year: Int, offset: Int = 0, limit: Int = 48): MediaPage = readMediaRows(
+        """SELECT $MEDIA_COLUMNS FROM memory_days d JOIN media m ON m.uri=d.media_uri
+            WHERE d.year=? ORDER BY m.date_taken ASC, m.uri ASC LIMIT ? OFFSET ?""",
+        arrayOf(year.toString(), (limit.coerceAtLeast(1) + 1).toString(), offset.coerceAtLeast(0).toString()),
         limit
     )
 
@@ -3420,20 +3545,15 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         }
     }
 
-    fun cameraMediaPage(camera: String, offset: Int = 0, limit: Int = 48): MediaPage = readMediaPage(
-        """SELECT m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
-            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
-            COALESCE(GROUP_CONCAT(t.label, '|'), ''), m.faces_indexed
-            FROM camera_groups c JOIN media m ON m.uri=c.media_uri
-            LEFT JOIN tags t ON t.media_uri=m.uri
-            WHERE c.camera=? GROUP BY m.uri
-            ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
-        arrayOf(camera, (limit + 1).toString(), offset.coerceAtLeast(0).toString()),
+    fun cameraMediaPage(camera: String, offset: Int = 0, limit: Int = 48): MediaPage = readMediaRows(
+        """SELECT $MEDIA_COLUMNS FROM camera_groups c JOIN media m ON m.uri=c.media_uri
+            WHERE c.camera=? ORDER BY m.date_taken DESC, m.uri ASC LIMIT ? OFFSET ?""",
+        arrayOf(camera, (limit.coerceAtLeast(1) + 1).toString(), offset.coerceAtLeast(0).toString()),
         limit
     )
 
     fun sensitiveUris(): List<String> = readableDatabase.rawQuery(
-        "SELECT uri FROM media WHERE sensitive=1 ORDER BY uri",
+        "SELECT uri FROM media WHERE sensitive=1",
         null
     ).use { cursor ->
         buildList {
@@ -3487,7 +3607,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         }
         val args = if (collectionId == null) emptyArray() else arrayOf(collectionId.toString())
         return readableDatabase.rawQuery(
-            """SELECT m.uri FROM media m WHERE m.mime_type LIKE 'image/%' AND m.sensitive=0 AND $where""",
+            """SELECT m.uri FROM media m WHERE m.mime_type >= 'image/' AND m.mime_type < 'image0' AND m.sensitive=0 AND $where""",
             args
         ).use { cursor ->
             buildList {
@@ -4253,6 +4373,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
 
     companion object {
         const val MEDIA_STORE_SOURCE = "media-store://device"
+        private const val MEDIA_COLUMNS = """m.uri, m.name, m.mime_type, m.date_taken, m.duration_ms, m.size_bytes,
+            m.width, m.height, m.source, m.face_count, m.analyzed, m.analysis_error,
+            '', m.faces_indexed"""
         private const val FACE_MATCH_IOU = 0.18f
         private const val CANDIDATE_LIMIT = 12
         private const val EXEMPLAR_LIMIT = 64

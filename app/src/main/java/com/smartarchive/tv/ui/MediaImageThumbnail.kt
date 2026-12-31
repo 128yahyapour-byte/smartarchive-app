@@ -1,6 +1,6 @@
 package com.smartarchive.tv.ui
 
-import android.net.Uri
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,11 +14,22 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import coil.decode.VideoFrameDecoder
 import coil.request.ImageRequest
+import coil.size.Precision
 import coil.size.Scale
+import com.smartarchive.tv.image.THUMBNAIL_SIZE_PX
+import com.smartarchive.tv.image.ThumbnailRequest
 
-/** Shared, high-quality Coil-backed thumbnail used by grids outside the main timeline. */
+internal fun thumbnailModel(context: Context, uri: String, isVideo: Boolean): ImageRequest =
+    ImageRequest.Builder(context)
+        .data(ThumbnailRequest(uri, isVideo))
+        .size(THUMBNAIL_SIZE_PX, THUMBNAIL_SIZE_PX)
+        .scale(Scale.FIT)
+        .precision(Precision.INEXACT)
+        .crossfade(false)
+        .build()
+
+/** Shared fast, disk-cached grid thumbnail used by every gallery outside the main timeline. */
 @Composable
 internal fun MediaImageThumbnail(
     uri: String?,
@@ -29,17 +40,7 @@ internal fun MediaImageThumbnail(
 ) {
     val context = LocalContext.current
     val model = remember(uri, isVideo) {
-        uri?.let { value ->
-            ImageRequest.Builder(context)
-                .data(Uri.parse(value))
-                .size(480, 480)
-                .scale(Scale.FILL)
-                .crossfade(true)
-                .apply {
-                    if (isVideo) decoderFactory(VideoFrameDecoder.Factory())
-                }
-                .build()
-        }
+        uri?.let { value -> thumbnailModel(context, value, isVideo) }
     }
     Box(
         modifier = modifier.background(Color(0xFFE5E5EA)),

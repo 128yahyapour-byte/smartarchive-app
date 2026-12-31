@@ -27,6 +27,8 @@ import com.smartarchive.tv.data.DuplicateCleanupEligibility
 import com.smartarchive.tv.data.DuplicateCleanupState
 import com.smartarchive.tv.data.MediaEntry
 import com.smartarchive.tv.data.MediaPage
+import com.smartarchive.tv.data.MediaTimelineBuilder
+import com.smartarchive.tv.data.MediaTimelineItem
 import com.smartarchive.tv.data.MemoryYear
 import com.smartarchive.tv.data.PersonCluster
 import com.smartarchive.tv.data.PersonFacesPage
@@ -67,12 +69,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CancellationException
 
 data class ArchiveUiState(
     val media: List<MediaEntry> = emptyList(),
+    val mediaTimeline: List<MediaTimelineItem> = emptyList(),
     val mediaHasMore: Boolean = false,
     val collections: List<ArchiveCollection> = emptyList(),
     val people: List<PersonCluster> = emptyList(),
@@ -123,141 +129,299 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
     private var searchJob: Job? = null
     private val _state = MutableStateFlow(ArchiveUiState())
     val state: StateFlow<ArchiveUiState> = _state
+    private val refreshMutex = Mutex()
+    private val mediaMutex = Mutex()
+    private val peopleMutex = Mutex()
+    private val searchMoreMutex = Mutex()
+    private val searchOptionsMutex = Mutex()
+    private val mediaTimelineBuilder = MediaTimelineBuilder()
+    @Volatile private var searchOptionsDirty = true
+    @Volatile private var searchOptionsLoadedAt = 0L
+    @Volatile private var peopleLoadedAt = 0L
 
     fun refresh(resetMedia: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
-            val loadedCount = if (resetMedia) 0 else _state.value.media.size
-            val page = database.mediaPage(limit = loadedCount.coerceAtLeast(MEDIA_PAGE_SIZE))
-            val collections = database.collections()
-            val currentPeopleCount = if (resetMedia) 0 else _state.value.people.size
-            val peoplePage = database.peoplePage(limit = currentPeopleCount.coerceAtLeast(PEOPLE_PAGE_SIZE))
-            val searchOptions = database.searchOptions()
-            val videoSceneProgress = database.videoSceneProgress()
-            val similarityProgress = database.similarityProgress()
-            val backup = database.backupState()
-            val placeProgress = database.placeProgress()
-            val screensaverEnabled = database.screensaverEnabled()
-            val screensaverCollectionId = database.screensaverCollectionId()
-            val autoBackupEnabled = database.autoBackupEnabled()
-            val autoBackupIntervalDays = database.autoBackupIntervalDays()
-            val treeSources = database.folderSources()
-            val dashboardDrives = buildList {
-                treeSources.forEach { (uri, label) ->
-                    add(DriveSpaceRow(label, uri, DriveHealth.freeBytesOf(getApplication(), uri)))
-                }
-                database.backupDestination().takeIf { it.isNotBlank() }?.let { destination ->
-                    if (none { it.sourceUri == destination }) {
-                        add(
-                            DriveSpaceRow(
-                                "مقصد پشتیبان",
-                                destination,
-                                DriveHealth.freeBytesOf(getApplication(), destination)
-                            )
+            refreshMutex.withLock { refreshInternal(resetMedia = resetMedia) }
+        }
+    }
+
+    fun refreshPeriodic() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!refreshMutex.tryLock()) return@launch
+            try {
+                refreshInternal(resetMedia = false)
+            } finally {
+                refreshMutex.unlock()
+            }
+        }
+    }
+
+    private suspend fun refreshInternal(resetMedia: Boolean) {
+        // Phase 1: only the queries needed to paint the gallery and header.
+        val firstPage = database.mediaPage(limit = MEDIA_PAGE_SIZE)
+        val collections = database.collections()
+        val counts = database.counts()
+        val sensitiveUris = database.sensitiveUris().toSet()
+        val favoriteUris = database.favoriteUris().toSet()
+        val screensaverEnabled = database.screensaverEnabled()
+        val screensaverCollectionId = database.screensaverCollectionId()
+        val autoBackupEnabled = database.autoBackupEnabled()
+        val autoBackupIntervalDays = database.autoBackupIntervalDays()
+        val treeSources = database.folderSources()
+        val backup = database.backupState()
+
+        mediaMutex.withLock {
+            val latest = _state.value
+            val replaceMedia = resetMedia || latest.media.isEmpty()
+            val mergedMedia = if (replaceMedia) {
+                firstPage.entries
+            } else {
+                mergeFirstPage(latest.media, firstPage.entries)
+            }
+            val timeline = if (mergedMedia === latest.media) {
+                latest.mediaTimeline
+            } else {
+                mediaTimelineBuilder.reset()
+                mediaTimelineBuilder.appendAll(mergedMedia)
+                mediaTimelineBuilder.snapshot()
+            }
+            val mediaHasMore = when {
+                replaceMedia -> firstPage.hasMore
+                mergedMedia !== latest.media && firstPage.entries.size >= MEDIA_PAGE_SIZE -> true
+                else -> latest.mediaHasMore
+            }
+            _state.update { state ->
+                state.copy(
+                    media = mergedMedia,
+                    mediaTimeline = timeline,
+                    mediaHasMore = mediaHasMore,
+                    collections = collections,
+                    counts = counts,
+                    sensitiveUris = sensitiveUris,
+                    favoriteUris = favoriteUris,
+                    screensaverEnabled = screensaverEnabled,
+                    screensaverCollectionId = screensaverCollectionId,
+                    autoBackupEnabled = autoBackupEnabled,
+                    autoBackupIntervalDays = autoBackupIntervalDays,
+                    treeSources = treeSources,
+                    backup = backup
+                )
+            }
+        }
+
+        // Phase 2: slower progress/status queries; the gallery is already on screen.
+        val videoSceneProgress = database.videoSceneProgress()
+        val similarityProgress = database.similarityProgress()
+        val placeProgress = database.placeProgress()
+        val memoriesPending = database.memoriesPendingCount()
+        val camerasPending = database.camerasPendingCount()
+        val sourceProgress = database.sourceProgress().map { row ->
+            row.copy(label = sourceLabelOf(row.sourceUri, treeSources))
+        }
+        val backupDestination = database.backupDestination()
+        val dashboardDrives = buildList {
+            treeSources.forEach { (uri, label) ->
+                add(DriveSpaceRow(label, uri, DriveHealth.freeBytesOf(getApplication(), uri)))
+            }
+            backupDestination.takeIf { it.isNotBlank() }?.let { destination ->
+                if (none { it.sourceUri == destination }) {
+                    add(
+                        DriveSpaceRow(
+                            "مقصد پشتیبان",
+                            destination,
+                            DriveHealth.freeBytesOf(getApplication(), destination)
                         )
-                    }
+                    )
                 }
             }
-            val counts = database.counts()
-            val sourceProgress = database.sourceProgress().map { row ->
-                row.copy(label = sourceLabelOf(row.sourceUri, treeSources))
+        }
+        val scanningSourceLabel = when {
+            counts.pendingScan <= 0 -> ""
+            else -> {
+                val scanningUri = database.nextUnscannedSource()
+                if (scanningUri != null) sourceLabelOf(scanningUri, treeSources) else "حافظهٔ دستگاه"
             }
-            val scanningSourceLabel = when {
-                counts.pendingScan <= 0 -> ""
-                else -> {
-                    val scanningUri = database.nextUnscannedSource()
-                    if (scanningUri != null) sourceLabelOf(scanningUri, treeSources) else "حافظهٔ دستگاه"
-                }
-            }
-            _state.value = _state.value.copy(
-                media = page.entries,
-                mediaHasMore = page.hasMore,
-                collections = collections,
-                people = peoplePage.people,
-                peopleHasMore = peoplePage.hasMore,
-                searchOptions = searchOptions,
+        }
+        val lastBackupAt = database.lastBackupFinishedMs()
+        val lastVerifyAt = database.lastVerifyAtMs()
+        val cleanupTotals = database.cleanupTotals()
+        _state.update { state ->
+            state.copy(
                 videoSceneProgress = videoSceneProgress,
                 similarityProgress = similarityProgress,
-                backup = backup,
                 placeProgress = placeProgress,
-                sensitiveUris = database.sensitiveUris().toSet(),
-                favoriteUris = database.favoriteUris().toSet(),
-                screensaverEnabled = screensaverEnabled,
-                screensaverCollectionId = screensaverCollectionId,
-                autoBackupEnabled = autoBackupEnabled,
-                autoBackupIntervalDays = autoBackupIntervalDays,
-                memoriesPending = database.memoriesPendingCount(),
-                camerasPending = database.camerasPendingCount(),
-                treeSources = treeSources,
+                memoriesPending = memoriesPending,
+                camerasPending = camerasPending,
                 sourceProgress = sourceProgress,
                 scanningSourceLabel = scanningSourceLabel,
                 dashboardDrives = dashboardDrives,
-                lastBackupAt = database.lastBackupFinishedMs(),
-                lastVerifyAt = database.lastVerifyAtMs(),
-                cleanupTotals = database.cleanupTotals(),
-                counts = counts
+                lastBackupAt = lastBackupAt,
+                lastVerifyAt = lastVerifyAt,
+                cleanupTotals = cleanupTotals
             )
+        }
+    }
+
+    /** Keeps already-loaded pages while refreshing the head of the timeline. */
+    private fun mergeFirstPage(current: List<MediaEntry>, firstPage: List<MediaEntry>): List<MediaEntry> {
+        if (firstPage.isEmpty()) return current
+        if (firstPage.size <= current.size) {
+            var samePrefix = true
+            for (index in firstPage.indices) {
+                if (current[index] != firstPage[index]) {
+                    samePrefix = false
+                    break
+                }
+            }
+            if (samePrefix) return current
+        }
+        val firstUris = HashSet<String>(firstPage.size * 2)
+        firstPage.forEach { firstUris.add(it.uri) }
+        val merged = ArrayList<MediaEntry>(firstPage.size + current.size)
+        merged.addAll(firstPage)
+        for (entry in current) {
+            if (entry.uri !in firstUris) merged.add(entry)
+        }
+        return merged
+    }
+
+    fun refreshSearchOptions(force: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!searchOptionsMutex.tryLock()) return@launch
+            try {
+                val now = System.currentTimeMillis()
+                if (!force && !searchOptionsDirty && now - searchOptionsLoadedAt < 30_000L) return@launch
+                val options = database.searchOptions()
+                searchOptionsLoadedAt = System.currentTimeMillis()
+                searchOptionsDirty = false
+                _state.update { it.copy(searchOptions = options) }
+            } finally {
+                searchOptionsMutex.unlock()
+            }
+        }
+    }
+
+    fun openPeople() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!peopleMutex.tryLock()) return@launch
+            try {
+                val now = System.currentTimeMillis()
+                if (now - peopleLoadedAt < 5_000L && _state.value.people.isNotEmpty()) return@launch
+                val page = database.peoplePage(limit = PEOPLE_PAGE_SIZE)
+                peopleLoadedAt = now
+                _state.update { state ->
+                    state.copy(people = page.people, peopleHasMore = page.hasMore)
+                }
+            } finally {
+                peopleMutex.unlock()
+            }
         }
     }
 
     suspend fun loadMoreMedia() = withContext(Dispatchers.IO) {
-        val current = _state.value
-        if (current.mediaHasMore) {
-            val page = database.mediaPage(offset = current.media.size, limit = MEDIA_PAGE_SIZE)
-            _state.value = current.copy(
-                media = current.media + page.entries,
-                mediaHasMore = page.hasMore
-            )
+        if (!mediaMutex.tryLock()) return@withContext
+        try {
+            val current = _state.value
+            if (!current.mediaHasMore) return@withContext
+            val last = current.media.lastOrNull()
+            val page = if (last == null) {
+                database.mediaPage(limit = MEDIA_PAGE_SIZE)
+            } else {
+                database.mediaPageAfter(last.dateTaken, last.uri, limit = MEDIA_PAGE_SIZE)
+            }
+            if (page.entries.isEmpty()) {
+                _state.update { it.copy(mediaHasMore = false) }
+                return@withContext
+            }
+            mediaTimelineBuilder.appendAll(page.entries)
+            val timeline = mediaTimelineBuilder.snapshot()
+            val media = current.media + page.entries
+            _state.update { state ->
+                state.copy(
+                    media = media,
+                    mediaTimeline = timeline,
+                    mediaHasMore = page.hasMore
+                )
+            }
+        } finally {
+            mediaMutex.unlock()
         }
     }
 
     suspend fun loadMorePeople() = withContext(Dispatchers.IO) {
-        val current = _state.value
-        if (current.peopleHasMore) {
+        if (!peopleMutex.tryLock()) return@withContext
+        try {
+            val current = _state.value
+            if (!current.peopleHasMore) return@withContext
             val page = database.peoplePage(offset = current.people.size, limit = PEOPLE_PAGE_SIZE)
-            _state.value = current.copy(
-                people = current.people + page.people,
-                peopleHasMore = page.hasMore
-            )
+            if (page.people.isEmpty()) {
+                _state.update { it.copy(peopleHasMore = false) }
+                return@withContext
+            }
+            _state.update { state ->
+                state.copy(
+                    people = state.people + page.people,
+                    peopleHasMore = page.hasMore
+                )
+            }
+        } finally {
+            peopleMutex.unlock()
         }
     }
 
     fun search(criteria: SearchCriteria) {
-        _state.value = _state.value.copy(
-            searchCriteria = criteria,
-            searchResults = emptyList(),
-            searchHasMore = false,
-            searchLoading = true
-        )
+        _state.update {
+            it.copy(
+                searchCriteria = criteria,
+                searchResults = emptyList(),
+                searchHasMore = false,
+                searchLoading = true
+            )
+        }
         searchJob?.cancel()
         searchJob = viewModelScope.launch(Dispatchers.IO) {
             delay(250)
             val page = database.searchMedia(criteria, limit = SEARCH_PAGE_SIZE)
             val latest = _state.value
             if (latest.searchCriteria == criteria) {
-                _state.value = latest.copy(
-                    searchResults = page.results,
-                    searchHasMore = page.hasMore,
-                    searchLoading = false
-                )
+                _state.update { state ->
+                    if (state.searchCriteria == criteria) {
+                        state.copy(
+                            searchResults = page.results,
+                            searchHasMore = page.hasMore,
+                            searchLoading = false
+                        )
+                    } else {
+                        state
+                    }
+                }
             }
         }
     }
 
     suspend fun loadMoreSearch() = withContext(Dispatchers.IO) {
-        val current = _state.value
-        if (current.searchHasMore && !current.searchLoading) {
-            val page = database.searchMedia(
-                current.searchCriteria,
-                offset = current.searchResults.size,
-                limit = SEARCH_PAGE_SIZE
-            )
-            val latest = _state.value
-            if (latest.searchCriteria == current.searchCriteria) {
-                _state.value = latest.copy(
-                    searchResults = latest.searchResults + page.results,
-                    searchHasMore = page.hasMore
+        if (!searchMoreMutex.tryLock()) return@withContext
+        try {
+            val current = _state.value
+            if (current.searchHasMore && !current.searchLoading) {
+                val page = database.searchMedia(
+                    current.searchCriteria,
+                    offset = current.searchResults.size,
+                    limit = SEARCH_PAGE_SIZE
                 )
+                _state.update { state ->
+                    if (state.searchCriteria == current.searchCriteria) {
+                        state.copy(
+                            searchResults = state.searchResults + page.results,
+                            searchHasMore = page.hasMore && page.results.isNotEmpty()
+                        )
+                    } else {
+                        state
+                    }
+                }
             }
+        } finally {
+            searchMoreMutex.unlock()
         }
     }
 
@@ -265,7 +429,9 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             database.correctLabels(mediaUri, corrections)
             val options = database.searchOptions()
-            _state.value = _state.value.copy(searchOptions = options)
+            searchOptionsLoadedAt = System.currentTimeMillis()
+            searchOptionsDirty = false
+            _state.update { it.copy(searchOptions = options) }
             search(_state.value.searchCriteria)
         }
     }
@@ -288,27 +454,31 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     private fun updatePeople(update: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            update()
-            val current = _state.value
-            val page = database.peoplePage(limit = current.people.size.coerceAtLeast(PEOPLE_PAGE_SIZE))
-            val searchOptions = database.searchOptions()
-            _state.value = current.copy(
-                people = page.people,
-                peopleHasMore = page.hasMore,
-                peopleRevision = current.peopleRevision + 1,
-                searchOptions = searchOptions
-            )
+            peopleMutex.withLock {
+                update()
+                searchOptionsDirty = true
+                val current = _state.value
+                val page = database.peoplePage(limit = current.people.size.coerceAtLeast(PEOPLE_PAGE_SIZE))
+                peopleLoadedAt = System.currentTimeMillis()
+                _state.update { state ->
+                    state.copy(
+                        people = page.people,
+                        peopleHasMore = page.hasMore,
+                        peopleRevision = state.peopleRevision + 1
+                    )
+                }
+            }
         }
     }
 
     fun resumeConfiguredSources() {
         viewModelScope.launch(Dispatchers.IO) {
+            refreshMutex.withLock { refreshInternal(resetMedia = true) }
             if (database.hasSources()) ArchiveScheduler.schedule(getApplication())
-            if (database.backupState().isActive) BackupScheduler.schedule(getApplication())
-            if (database.pendingPlacesWork()) PlacesScheduler.schedule(getApplication())
+            if (_state.value.backup.isActive) BackupScheduler.schedule(getApplication())
+            if (_state.value.placeProgress.isWorking) PlacesScheduler.schedule(getApplication())
             if (database.arrangeConfirmedPlan() != null) ArrangeScheduler.schedule(getApplication())
-            if (database.camerasPendingCount() > 0) CameraScheduler.schedule(getApplication())
-            refresh(resetMedia = true)
+            if (_state.value.camerasPending > 0) CameraScheduler.schedule(getApplication())
         }
     }
 
@@ -654,7 +824,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             database.markMediaSensitive(mediaUri, sensitive)
             val sensitiveUris = database.sensitiveUris().toSet()
-            _state.value = _state.value.copy(sensitiveUris = sensitiveUris)
+            _state.update { it.copy(sensitiveUris = sensitiveUris) }
         }
     }
 
@@ -662,7 +832,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             database.markMediaFavorite(mediaUri, favorite)
             val favoriteUris = database.favoriteUris().toSet()
-            _state.value = _state.value.copy(favoriteUris = favoriteUris)
+            _state.update { it.copy(favoriteUris = favoriteUris) }
         }
     }
 
@@ -677,12 +847,14 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
     fun addManualTag(mediaUri: String, label: String) {
         viewModelScope.launch(Dispatchers.IO) {
             database.addManualTag(mediaUri, label)
+            searchOptionsDirty = true
         }
     }
 
     fun removeManualTag(mediaUri: String, label: String) {
         viewModelScope.launch(Dispatchers.IO) {
             database.removeManualTag(mediaUri, label)
+            searchOptionsDirty = true
         }
     }
 
@@ -1070,7 +1242,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
     }
 
     companion object {
-        const val MEDIA_PAGE_SIZE = 200
+        const val MEDIA_PAGE_SIZE = 300
         const val PEOPLE_PAGE_SIZE = 200
         const val SEARCH_PAGE_SIZE = 48
         const val ARRANGE_PAGE = 500
