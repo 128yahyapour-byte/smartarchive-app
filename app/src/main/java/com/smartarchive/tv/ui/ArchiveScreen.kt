@@ -285,6 +285,7 @@ fun ArchiveScreen(
     var showFavorites by remember { mutableStateOf(false) }
     var showMemories by remember { mutableStateOf(false) }
     var showCameras by remember { mutableStateOf(false) }
+    var showFileManager by remember { mutableStateOf(false) }
     var pendingSimilarKey by remember { mutableStateOf<SimilarGroupKey?>(null) }
     val screenScope = rememberCoroutineScope()
     var slideshowSource by remember { mutableStateOf<SlideshowSource?>(null) }
@@ -329,10 +330,12 @@ fun ArchiveScreen(
         showFavorites = false
         showMemories = false
         showCameras = false
+        showFileManager = false
         currentPerson = null
         currentCollection = null
         when (section) {
             "settings" -> showSettings = true
+            "files" -> showFileManager = true
             "scenes" -> showVideoScenes = true
             "similar" -> showSimilarMedia = true
             "arrange" -> showArrange = true
@@ -485,7 +488,7 @@ fun ArchiveScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && !showSettings && !showArrange && !showCleanupHistory && !showDashboard, onClick = {
+                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && !showSettings && !showArrange && !showCleanupHistory && !showDashboard && !showFavorites && !showMemories && !showCameras && !showFileManager, onClick = {
                     showCollections = false
                     showPeople = false
                     showSearch = false
@@ -500,6 +503,7 @@ fun ArchiveScreen(
                     showFavorites = false
                     showMemories = false
                     showCameras = false
+                    showFileManager = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -518,6 +522,7 @@ fun ArchiveScreen(
                     showFavorites = false
                     showMemories = false
                     showCameras = false
+                    showFileManager = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -536,6 +541,7 @@ fun ArchiveScreen(
                     showFavorites = false
                     showMemories = false
                     showCameras = false
+                    showFileManager = false
                     currentCollection = null
                     currentPerson = null
                 })
@@ -554,6 +560,7 @@ fun ArchiveScreen(
                     showFavorites = false
                     showMemories = false
                     showCameras = false
+                    showFileManager = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -572,6 +579,7 @@ fun ArchiveScreen(
                     showFavorites = false
                     showMemories = false
                     showCameras = false
+                    showFileManager = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -590,6 +598,7 @@ fun ArchiveScreen(
                     showFavorites = false
                     showMemories = false
                     showCameras = false
+                    showFileManager = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -608,6 +617,7 @@ fun ArchiveScreen(
                     showFavorites = false
                     showMemories = false
                     showCameras = false
+                    showFileManager = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -626,6 +636,7 @@ fun ArchiveScreen(
                     showFavorites = false
                     showMemories = false
                     showCameras = false
+                    showFileManager = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -644,6 +655,7 @@ fun ArchiveScreen(
                     showFavorites = false
                     showMemories = false
                     showCameras = false
+                    showFileManager = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -662,6 +674,7 @@ fun ArchiveScreen(
                     showFavorites = false
                     showMemories = false
                     showCameras = false
+                    showFileManager = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -680,6 +693,7 @@ fun ArchiveScreen(
                     showSearch = false
                     showPeople = false
                     showCollections = false
+                    showFileManager = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -698,6 +712,7 @@ fun ArchiveScreen(
                     showSearch = false
                     showPeople = false
                     showCollections = false
+                    showFileManager = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -716,6 +731,7 @@ fun ArchiveScreen(
                     showSearch = false
                     showPeople = false
                     showCollections = false
+                    showFileManager = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -734,6 +750,7 @@ fun ArchiveScreen(
                     showSearch = false
                     showPeople = false
                     showCollections = false
+                    showFileManager = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -752,6 +769,26 @@ fun ArchiveScreen(
                     showSearch = false
                     showPeople = false
                     showCollections = false
+                    showFileManager = false
+                    currentPerson = null
+                    currentCollection = null
+                })
+                SectionButton("فایل منیجر", selected = showFileManager, onClick = {
+                    showFileManager = true
+                    showCollections = false
+                    showPeople = false
+                    showSearch = false
+                    showVideoScenes = false
+                    showSimilarMedia = false
+                    showBackup = false
+                    showPlaces = false
+                    showSettings = false
+                    showArrange = false
+                    showCleanupHistory = false
+                    showDashboard = false
+                    showFavorites = false
+                    showMemories = false
+                    showCameras = false
                     currentPerson = null
                     currentCollection = null
                 })
@@ -894,6 +931,7 @@ fun ArchiveScreen(
                     loadRunFiles = loadCleanupRunFiles,
                     onOpened = onOpenCleanupHistory
                 )
+                showFileManager -> FileManagerView(treeSources = state.treeSources)
                 showDashboard -> DashboardView(
                     counts = state.counts,
                     videoSceneProgress = state.videoSceneProgress,
