@@ -59,6 +59,9 @@ import com.smartarchive.tv.data.PlaceSuggestion
 import com.smartarchive.tv.data.PlaceSuggestionsPage
 import com.smartarchive.tv.data.PlacesPage
 import com.smartarchive.tv.data.PlaceSummary
+import com.smartarchive.tv.data.formatPersianLatLng
+import com.smartarchive.tv.data.formatPersianPair
+import com.smartarchive.tv.data.toPersianDigits
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -250,12 +253,15 @@ fun PlacesView(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     item(key = "place-header-${place.id}", span = { GridItemSpan(5) }) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(place.name, color = Gold, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                            if (place.address.isNotBlank()) {
+                                Text(place.address, color = Paper, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
                             Text(
-                                "${place.mediaCount} رسانه · ${formatCoordinate(place.latitude)}, ${formatCoordinate(place.longitude)}",
+                                "${toPersianDigits(place.mediaCount.toString())} رسانه · موقعیت دقیق: ${formatPersianPair(place.latitude, place.longitude)}",
                                 color = Muted,
-                                fontSize = 14.sp
+                                fontSize = 13.sp
                             )
                         }
                     }
@@ -308,7 +314,7 @@ private fun PlaceCard(place: PlaceSummary, onClick: () -> Unit) {
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .height(210.dp)
+            .height(226.dp)
             .onFocusChanged { focused = it.isFocused },
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = Panel),
@@ -316,21 +322,33 @@ private fun PlaceCard(place: PlaceSummary, onClick: () -> Unit) {
         elevation = CardDefaults.cardElevation(defaultElevation = if (focused) 7.dp else 1.dp)
     ) {
         Column {
-            PlacePreview(uri = place.previewUri, modifier = Modifier.fillMaxWidth().height(128.dp))
+            PlacePreview(uri = place.previewUri, modifier = Modifier.fillMaxWidth().height(122.dp))
             Text(
                 place.name,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 7.dp),
                 color = Paper,
-                fontSize = 18.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (place.address.isNotBlank()) {
+                Text(
+                    place.address,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    color = Muted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Text(
-                "${place.mediaCount} رسانه",
-                modifier = Modifier.padding(horizontal = 12.dp),
+                "${toPersianDigits(place.mediaCount.toString())} رسانه · ${formatPersianPair(place.latitude, place.longitude)}",
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
                 color = Muted,
-                fontSize = 13.sp
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

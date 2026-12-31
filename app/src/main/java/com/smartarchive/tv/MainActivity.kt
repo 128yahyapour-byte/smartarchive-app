@@ -341,6 +341,7 @@ class MainActivity : ComponentActivity() {
                     loadPlaces = viewModel::placesPage,
                     loadPlaceMedia = viewModel::placeMedia,
                     loadPlaceSuggestions = viewModel::placeSuggestions,
+                    loadMediaLocation = viewModel::mediaLocation,
                     onAcceptPlaceSuggestion = viewModel::acceptPlaceSuggestion,
                     onDismissPlaceSuggestion = viewModel::dismissPlaceSuggestion,
                     onOpenPlaces = viewModel::startPlaceScan,

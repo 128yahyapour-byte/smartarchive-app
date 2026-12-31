@@ -1,8 +1,13 @@
 package com.smartarchive.tv.processing
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.location.Geocoder
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -19,9 +24,11 @@ class PlacesWorker(
 ) : CoroutineWorker(appContext, workerParams) {
     override suspend fun doWork(): Result {
         val database = ArchiveDatabase(applicationContext)
+        val startedAt = System.nanoTime()
+        val deadline = startedAt + WORK_BUDGET_NS
         try {
-            if (database.pendingPlacesWork()) {
-                step(database)
+            while (System.nanoTime() < deadline && database.pendingPlacesWork()) {
+                if (!step(database)) break
             }
             if (database.pendingPlacesWork()) {
                 PlacesScheduler.enqueueNextBatch(applicationContext)
@@ -35,24 +42,68 @@ class PlacesWorker(
         return Result.success()
     }
 
-    private fun step(database: ArchiveDatabase) {
-        when {
-            database.nextPlaceExifBatch(1).isNotEmpty() -> scanExifBatch(database)
-            database.nextPlaceClusterBatch(1).isNotEmpty() -> clusterBatch(database)
-            database.nextPlaceSuggestBatch(1).isNotEmpty() -> suggestBatch(database)
+    private fun step(database: ArchiveDatabase): Boolean {
+        return when {
+            database.nextPlaceExifBatch(1).isNotEmpty() -> {
+                scanExifBatch(database)
+                true
+            }
+            database.nextPlaceClusterBatch(1).isNotEmpty() -> {
+                clusterBatch(database)
+                true
+            }
+            database.nextPlaceSuggestBatch(1).isNotEmpty() -> {
+                suggestBatch(database)
+                true
+            }
+            database.placesNeedingGeocodeCount() > 0 -> {
+                geocodeBatch(database)
+                true
+            }
+            else -> false
         }
     }
 
     private fun scanExifBatch(database: ArchiveDatabase) {
-        val resolver = applicationContext.contentResolver
         database.nextPlaceExifBatch(EXIF_BATCH).forEach { uri ->
+            val latLong = readLocationFromExif(uri)
+            database.markPlaceScanned(uri, latLong?.first, latLong?.second)
+        }
+    }
+
+    /**
+     * روی اندروید ۱۰ به بعد، برای خواندن مختصات GPS از EXIF عکس‌های MediaStore باید
+     * نسخهٔ اصلی فایل درخواست شود؛ در غیر این صورت مختصات حذف‌شده برمی‌گردد.
+     */
+    private fun readLocationFromExif(uriString: String): Pair<Double, Double>? {
+        val parsed = Uri.parse(uriString)
+        val resolver = applicationContext.contentResolver
+        val candidates = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                parsed.scheme == "content" &&
+                parsed.authority == MediaStore.AUTHORITY &&
+                applicationContext.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                runCatching { MediaStore.setRequireOriginal(parsed) }.getOrNull()?.let { add(it) }
+            }
+            add(parsed)
+        }.distinct()
+        for (candidate in candidates) {
             val latLong = runCatching {
-                resolver.openInputStream(Uri.parse(uri))?.use { stream ->
+                resolver.openInputStream(candidate)?.use { stream ->
                     ExifInterface(stream).latLong
                 }
-            }.getOrNull()
-            database.markPlaceScanned(uri, latLong?.getOrNull(0)?.toDouble(), latLong?.getOrNull(1)?.toDouble())
+            }.getOrNull() ?: continue
+            if (latLong.size != 2) continue
+            val latitude = latLong[0]
+            val longitude = latLong[1]
+            if (!latitude.isFinite() || !longitude.isFinite()) continue
+            if (latitude == 0.0 && longitude == 0.0) continue
+            if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) continue
+            return latitude to longitude
         }
+        return null
     }
 
     private fun clusterBatch(database: ArchiveDatabase) {
@@ -62,24 +113,34 @@ class PlacesWorker(
                 .filter { it.second <= CLUSTER_RADIUS_KM }
                 .minByOrNull { it.second }
             val placeId = existing?.first?.id
-                ?: database.createPlace(placeName(database, location), location.first, location.second)
+                ?: run {
+                    val guess = runCatching {
+                        LocationResolver.offlineGuess(applicationContext, location.first, location.second)
+                    }.getOrNull()
+                    val fallbackName = guess?.name?.takeIf { it.isNotBlank() }
+                        ?: "مکان ${database.placeCount() + 1}"
+                    database.createPlace(
+                        name = fallbackName,
+                        address = guess?.address.orEmpty(),
+                        latitude = location.first,
+                        longitude = location.second
+                    )
+                }
             database.assignPlace(mediaUri, placeId)
         }
     }
 
-    private fun placeName(database: ArchiveDatabase, location: Pair<Double, Double>): String {
-        val reverseName = runCatching {
-            @Suppress("DEPRECATION")
-            Geocoder(applicationContext, Locale.forLanguageTag("fa"))
-                .getFromLocation(location.first, location.second, 1)
-                ?.firstOrNull()
-                ?.let { address ->
-                    address.locality?.takeIf { it.isNotBlank() }
-                        ?: address.subLocality?.takeIf { it.isNotBlank() }
-                        ?: address.adminArea?.takeIf { it.isNotBlank() }
-                }
-        }.getOrNull()
-        return reverseName ?: "مکان ${(database.placeCount()) + 1}"
+    private fun geocodeBatch(database: ArchiveDatabase) {
+        database.nextPlacesNeedingGeocode(GEOCODE_BATCH).forEach { (placeId, latitude, longitude) ->
+            val resolved = runCatching {
+                LocationResolver.resolve(applicationContext, database, latitude, longitude)
+            }.getOrNull()
+            if (resolved != null && resolved.name.isNotBlank()) {
+                database.updatePlaceDetails(placeId, resolved.name, resolved.address)
+            } else {
+                database.markPlaceGeocodeAttempted(placeId)
+            }
+        }
     }
 
     private fun suggestBatch(database: ArchiveDatabase) {
@@ -109,9 +170,11 @@ class PlacesWorker(
     companion object {
         const val CLUSTER_RADIUS_KM = 25.0
         private const val SUGGEST_WINDOW_MS = 24L * 60L * 60L * 1_000L
-        private const val EXIF_BATCH = 16
-        private const val CLUSTER_BATCH = 6
-        private const val SUGGEST_BATCH = 16
+        private const val EXIF_BATCH = 120
+        private const val CLUSTER_BATCH = 80
+        private const val SUGGEST_BATCH = 120
+        private const val GEOCODE_BATCH = 8
+        private const val WORK_BUDGET_NS = 60L * 1_000_000_000L
 
         fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
             val radius = 6371.0

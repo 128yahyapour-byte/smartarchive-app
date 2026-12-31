@@ -14,7 +14,8 @@ import com.smartarchive.tv.data.MediaEntry
 import java.io.IOException
 
 object MediaStoreIndexer {
-    private const val BATCH_SIZE = 8
+    /** هر گردش کارگر چند صد ردیف را در یک تراکنش می‌نویسد تا اسکن ده‌ها هزار فایل طول نکشد. */
+    private const val BATCH_SIZE = 400
 
     fun scanNextBatch(context: Context, database: ArchiveDatabase, stateKey: String): Boolean {
         val (lastId, done) = database.storeScanState(stateKey)
@@ -72,6 +73,7 @@ object MediaStoreIndexer {
 
         var seen = 0
         var newestId = lastId
+        val batch = ArrayList<MediaEntry>(BATCH_SIZE)
         cursor.use { rows ->
             val idColumn = rows.getColumnIndexOrThrow(BaseColumns._ID)
             val nameColumn = rows.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
@@ -93,7 +95,7 @@ object MediaStoreIndexer {
                 val added = if (addedColumn >= 0 && !rows.isNull(addedColumn)) rows.getLong(addedColumn) * 1000L else 0L
                 val uri = ContentUris.withAppendedId(collection, id)
 
-                database.upsertMedia(
+                batch.add(
                     MediaEntry(
                         uri = uri.toString(),
                         name = name,
@@ -112,6 +114,7 @@ object MediaStoreIndexer {
                 seen++
             }
         }
+        database.upsertMediaBatch(batch)
 
         database.updateScanState(stateKey, newestId, seen < BATCH_SIZE)
         return true
@@ -138,6 +141,7 @@ object MediaStoreIndexer {
             val mimeColumn = rows.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
             val modifiedColumn = rows.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
             val sizeColumn = rows.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val batch = ArrayList<MediaEntry>()
 
             while (rows.moveToNext()) {
                 val documentId = rows.getString(idColumn) ?: continue
@@ -147,7 +151,7 @@ object MediaStoreIndexer {
                 if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                     database.addDirectory(treeUriString, itemUri.toString())
                 } else if (mime.startsWith("image/") || mime.startsWith("video/")) {
-                    database.upsertMedia(
+                    batch.add(
                         MediaEntry(
                             uri = itemUri.toString(),
                             name = name,
@@ -162,8 +166,13 @@ object MediaStoreIndexer {
                             analyzed = false
                         )
                     )
+                    if (batch.size >= 400) {
+                        database.upsertMediaBatch(batch)
+                        batch.clear()
+                    }
                 }
             }
+            database.upsertMediaBatch(batch)
         }
         database.markDirectoryScanned(treeUriString, directoryUriString)
     }

@@ -26,6 +26,7 @@ import com.smartarchive.tv.data.BackupVerificationProgress
 import com.smartarchive.tv.data.DuplicateCleanupEligibility
 import com.smartarchive.tv.data.DuplicateCleanupState
 import com.smartarchive.tv.data.MediaEntry
+import com.smartarchive.tv.data.MediaLocation
 import com.smartarchive.tv.data.MediaPage
 import com.smartarchive.tv.data.MediaTimelineBuilder
 import com.smartarchive.tv.data.MediaTimelineItem
@@ -63,6 +64,7 @@ import com.smartarchive.tv.processing.CameraScheduler
 import com.smartarchive.tv.processing.DriveHealth
 import com.smartarchive.tv.processing.MemoriesScheduler
 import com.smartarchive.tv.processing.DuplicateCleanup
+import com.smartarchive.tv.processing.LocationResolver
 import com.smartarchive.tv.processing.PlacesScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -509,7 +511,9 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             refreshMutex.withLock { refreshInternal(resetMedia = true) }
             if (database.hasSources()) ArchiveScheduler.schedule(getApplication())
             if (_state.value.backup.isActive) BackupScheduler.schedule(getApplication())
-            if (_state.value.placeProgress.isWorking) PlacesScheduler.schedule(getApplication())
+            if (_state.value.placeProgress.isWorking || database.pendingPlacesWork()) {
+                PlacesScheduler.schedule(getApplication())
+            }
             if (database.arrangeConfirmedPlan() != null) ArrangeScheduler.schedule(getApplication())
             if (_state.value.camerasPending > 0) CameraScheduler.schedule(getApplication())
         }
@@ -810,6 +814,39 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     suspend fun placeSuggestions(placeId: Long, offset: Int): PlaceSuggestionsPage = withContext(Dispatchers.IO) {
         database.placeSuggestionsPage(placeId, offset)
+    }
+
+    /**
+     * موقعیت دقیق یک رسانه برای نمایش در جزئیات: مختصات واقعی همان فایل از EXIF، همراه
+     * با نشانی فارسی (از Geocoder دستگاه، سرویس OpenStreetMap یا فهرست آفلاین شهرها).
+     */
+    suspend fun mediaLocation(mediaUri: String): MediaLocation? = withContext(Dispatchers.IO) {
+        val base = runCatching { database.mediaLocationBase(mediaUri) }.getOrNull()
+            ?: return@withContext null
+        val latitude = base.latitude
+        val longitude = base.longitude
+        if (latitude == null || longitude == null) {
+            val name = base.placeName?.takeIf { it.isNotBlank() } ?: return@withContext null
+            return@withContext MediaLocation(
+                name = name,
+                address = base.placeAddress.orEmpty(),
+                latitude = null,
+                longitude = null,
+                precise = false,
+                fromPlaceSuggestion = true
+            )
+        }
+        val resolved = runCatching {
+            LocationResolver.resolve(getApplication<Application>(), database, latitude, longitude)
+        }.getOrNull()
+        MediaLocation(
+            name = resolved?.name?.takeIf { it.isNotBlank() } ?: base.placeName.orEmpty(),
+            address = resolved?.address?.takeIf { it.isNotBlank() } ?: base.placeAddress.orEmpty(),
+            latitude = latitude,
+            longitude = longitude,
+            precise = resolved?.precise == true,
+            fromPlaceSuggestion = false
+        )
     }
 
     fun acceptPlaceSuggestion(mediaUri: String) {

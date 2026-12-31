@@ -39,27 +39,39 @@ import kotlin.math.sqrt
 class MediaAnalyzer(private val context: Context) : Closeable {
     data class Result(val faces: List<DetectedFace>, val labels: List<Pair<String, Float>>)
 
-    private val detector: FaceDetector = FaceDetection.getClient(
-        FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
-            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
-            .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
-            .setMinFaceSize(0.04f)
-            .build()
-    )
-    private val labeler: ImageLabeler = ImageLabeling.getClient(
-        ImageLabelerOptions.Builder()
-            .setConfidenceThreshold(0.35f)
-            .build()
-    )
-    private val objectDetector: ObjectDetector = ObjectDetection.getClient(
-        ObjectDetectorOptions.Builder()
-            .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
-            .enableMultipleObjects()
-            .enableClassification()
-            .build()
-    )
-    private val embedder = FaceEmbedder(context)
+    private val detectorLazy = lazy {
+        FaceDetection.getClient(
+            FaceDetectorOptions.Builder()
+                // حالت سریع برای تلویزیون‌های کم‌حافظه مناسب‌تر است و تشخیص چهره را
+                // در آرشیوهای بزرگ (ده‌ها هزار عکس) چند برابر سریع‌تر پیش می‌برد.
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+                .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
+                .setMinFaceSize(0.05f)
+                .build()
+        )
+    }
+    private val detector: FaceDetector get() = detectorLazy.value
+    private val labelerLazy = lazy {
+        ImageLabeling.getClient(
+            ImageLabelerOptions.Builder()
+                .setConfidenceThreshold(0.35f)
+                .build()
+        )
+    }
+    private val labeler: ImageLabeler get() = labelerLazy.value
+    private val objectDetectorLazy = lazy {
+        ObjectDetection.getClient(
+            ObjectDetectorOptions.Builder()
+                .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
+                .enableMultipleObjects()
+                .enableClassification()
+                .build()
+        )
+    }
+    private val objectDetector: ObjectDetector get() = objectDetectorLazy.value
+    private val embedderLazy = lazy { FaceEmbedder(context) }
+    private val embedder: FaceEmbedder get() = embedderLazy.value
     private data class RawVisualLabels(
         val imageLabels: List<Pair<String, Float>> = emptyList(),
         val objectLabels: List<Pair<String, Float>> = emptyList()
@@ -131,10 +143,10 @@ class MediaAnalyzer(private val context: Context) : Closeable {
     }
 
     override fun close() {
-        runCatching { detector.close() }
-        runCatching { labeler.close() }
-        runCatching { objectDetector.close() }
-        runCatching { embedder.close() }
+        if (detectorLazy.isInitialized()) runCatching { detector.close() }
+        if (labelerLazy.isInitialized()) runCatching { labeler.close() }
+        if (objectDetectorLazy.isInitialized()) runCatching { objectDetector.close() }
+        if (embedderLazy.isInitialized()) runCatching { embedder.close() }
     }
 
     private fun analyzeVideo(uri: Uri, includeLabels: Boolean): Result {
@@ -195,7 +207,7 @@ class MediaAnalyzer(private val context: Context) : Closeable {
     }
 
     private fun detectFaces(bitmap: Bitmap): List<DetectedFace> {
-        return Tasks.await(detector.process(InputImage.fromBitmap(bitmap, 0)), 45, TimeUnit.SECONDS)
+        return Tasks.await(detector.process(InputImage.fromBitmap(bitmap, 0)), 25, TimeUnit.SECONDS)
             .mapNotNull { face ->
                 val bounds = face.boundingBox
                 val leftPx = bounds.left.coerceIn(0, bitmap.width)
@@ -325,19 +337,19 @@ class MediaAnalyzer(private val context: Context) : Closeable {
     private fun collectRawLabels(bitmap: Bitmap): RawVisualLabels {
         val imageLabels = try {
             labelImage(bitmap)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             emptyList()
         }
         val objectLabels = try {
             detectObjects(bitmap)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             emptyList()
         }
         return RawVisualLabels(imageLabels, objectLabels)
     }
 
     private fun detectObjects(bitmap: Bitmap): List<Pair<String, Float>> {
-        return Tasks.await(objectDetector.process(InputImage.fromBitmap(bitmap, 0)), 45, TimeUnit.SECONDS)
+        return Tasks.await(objectDetector.process(InputImage.fromBitmap(bitmap, 0)), 20, TimeUnit.SECONDS)
             .flatMap { detectedObject -> detectedObject.labels }
             .sortedByDescending { it.confidence }
             .take(16)
@@ -345,7 +357,7 @@ class MediaAnalyzer(private val context: Context) : Closeable {
     }
 
     private fun labelImage(bitmap: Bitmap): List<Pair<String, Float>> {
-        return Tasks.await(labeler.process(InputImage.fromBitmap(bitmap, 0)), 45, TimeUnit.SECONDS)
+        return Tasks.await(labeler.process(InputImage.fromBitmap(bitmap, 0)), 20, TimeUnit.SECONDS)
             .sortedByDescending { it.confidence }
             .take(15)
             .map { it.text to it.confidence }
@@ -478,7 +490,7 @@ class MediaAnalyzer(private val context: Context) : Closeable {
     }
 
     companion object {
-        private const val MAX_IMAGE_SIDE = 1280
+        private const val MAX_IMAGE_SIDE = 1024
         private const val MAX_VIDEO_SIDE = 960
         private val VIDEO_FRAME_FRACTIONS = listOf(0.15f, 0.50f, 0.85f)
         private const val VIDEO_FACE_MATCH_SIMILARITY = 0.78f

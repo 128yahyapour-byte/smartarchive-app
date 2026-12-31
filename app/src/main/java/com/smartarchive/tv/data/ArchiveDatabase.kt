@@ -13,7 +13,7 @@ import java.util.GregorianCalendar
 import java.util.Locale
 import kotlin.math.sqrt
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 19) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 20) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -180,6 +180,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         if (oldVersion < 17) upgradeVisualLabels(db)
         if (oldVersion < 18) createCameraTables(db)
         if (oldVersion < 19) createPerformanceIndexes(db)
+        if (oldVersion < 20) upgradePlaceDetails(db)
     }
 
     private fun createPerformanceIndexes(db: SQLiteDatabase) {
@@ -743,18 +744,55 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         writableDatabase.insertWithOnConflict("media", null, values, SQLiteDatabase.CONFLICT_IGNORE)
     }
 
-    fun nextUnanalyzed(): MediaEntry? = readableDatabase.rawQuery(
-        """SELECT $MEDIA_COLUMNS
-            FROM media m
-            WHERE m.analyzed=0 OR m.faces_indexed=0 OR m.face_embedding_model<>? OR m.label_model<>?
-            ORDER BY CASE WHEN m.analyzed=1 AND EXISTS (
-                SELECT 1 FROM person_faces f WHERE f.media_uri=m.uri AND f.reviewed=1
-            ) THEN 0 ELSE 1 END, m.date_taken ASC LIMIT 1""",
-        arrayOf(
-            FACE_EMBEDDING_MODEL_VERSION.toString(),
-            VISUAL_LABEL_MODEL_VERSION.toString()
-        )
-    ).use { cursor -> if (cursor.moveToFirst()) cursor.toMediaEntry() else null }
+    /** درج دسته‌ای رسانه‌ها در یک تراکنش تا اسکن ده‌ها هزار فایل سریع انجام شود. */
+    fun upsertMediaBatch(entries: List<MediaEntry>) {
+        if (entries.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            entries.forEach { entry ->
+                db.insertWithOnConflict(
+                    "media",
+                    null,
+                    ContentValues().apply {
+                        put("uri", entry.uri)
+                        put("name", entry.name)
+                        put("mime_type", entry.mimeType)
+                        put("date_taken", entry.dateTaken)
+                        put("duration_ms", entry.durationMs)
+                        put("size_bytes", entry.sizeBytes)
+                        put("width", entry.width)
+                        put("height", entry.height)
+                        put("source", entry.source)
+                    },
+                    SQLiteDatabase.CONFLICT_IGNORE
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun nextUnanalyzed(): MediaEntry? {
+        // مسیر سریع برای صف اصلی: رسانه‌های تحلیل‌نشده به ترتیب تاریخ، با ایندکس media_pending_idx.
+        readableDatabase.rawQuery(
+            "SELECT $MEDIA_COLUMNS FROM media m WHERE m.analyzed=0 ORDER BY m.date_taken ASC LIMIT 1",
+            null
+        ).use { cursor -> if (cursor.moveToFirst()) return cursor.toMediaEntry() }
+        // رسانه‌هایی که باید دوباره تحلیل شوند (نسخهٔ مدل تغییر کرده یا چهره‌ها ناقص‌اند).
+        return readableDatabase.rawQuery(
+            """SELECT $MEDIA_COLUMNS FROM media m
+                WHERE m.analyzed=1 AND (m.faces_indexed=0 OR m.face_embedding_model<>? OR m.label_model<>?)
+                ORDER BY CASE WHEN EXISTS (
+                    SELECT 1 FROM person_faces f WHERE f.media_uri=m.uri AND f.reviewed=1
+                ) THEN 0 ELSE 1 END, m.date_taken ASC LIMIT 1""",
+            arrayOf(
+                FACE_EMBEDDING_MODEL_VERSION.toString(),
+                VISUAL_LABEL_MODEL_VERSION.toString()
+            )
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.toMediaEntry() else null }
+    }
 
     fun markAnalyzed(uri: String, faces: List<DetectedFace>, labels: List<Pair<String, Float>>) {
         val db = writableDatabase
@@ -2872,6 +2910,18 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 name TEXT NOT NULL,
                 latitude REAL NOT NULL,
                 longitude REAL NOT NULL,
+                created_ms INTEGER NOT NULL,
+                address TEXT NOT NULL DEFAULT '',
+                geocoded_ms INTEGER NOT NULL DEFAULT 0
+            )""".trimIndent()
+        )
+        ensureColumn(db, "places", "address", "TEXT NOT NULL DEFAULT ''")
+        ensureColumn(db, "places", "geocoded_ms", "INTEGER NOT NULL DEFAULT 0")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS geocode_cache (
+                cell TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                address TEXT NOT NULL,
                 created_ms INTEGER NOT NULL
             )""".trimIndent()
         )
@@ -2885,6 +2935,20 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS media_place_idx ON media(place_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS media_place_scanned_idx ON media(place_scanned)")
+    }
+
+    private fun upgradePlaceDetails(db: SQLiteDatabase) {
+        ensureColumn(db, "places", "address", "TEXT NOT NULL DEFAULT ''")
+        ensureColumn(db, "places", "geocoded_ms", "INTEGER NOT NULL DEFAULT 0")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS geocode_cache (
+                cell TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                address TEXT NOT NULL,
+                created_ms INTEGER NOT NULL
+            )""".trimIndent()
+        )
+        db.execSQL("UPDATE places SET geocoded_ms=0")
     }
 
     private fun addMediaPlaceColumns(db: SQLiteDatabase) {
@@ -2936,7 +3000,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
 
     fun pendingPlacesWork(): Boolean {
         val progress = placeProgress()
-        return progress.isWorking
+        return progress.isWorking || placesNeedingGeocodeCount() > 0
     }
 
     fun nextPlaceExifBatch(limit: Int): List<String> = readableDatabase.rawQuery(
@@ -2984,21 +3048,112 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         )
     }
 
-    fun createPlace(name: String, latitude: Double, longitude: Double): Long {
+    fun deletePlace(placeId: Long) {
+        writableDatabase.delete("places", "id=?", arrayOf(placeId.toString()))
+    }
+
+    fun createPlace(name: String, address: String, latitude: Double, longitude: Double): Long {
         val existing = readableDatabase.rawQuery(
             "SELECT id FROM places WHERE name=? LIMIT 1",
             arrayOf(name)
         ).use { if (it.moveToFirst()) it.getLong(0) else null }
-        if (existing != null) return existing
+        if (existing != null) {
+            if (address.isNotBlank()) updatePlaceDetails(existing, name, address)
+            return existing
+        }
         return writableDatabase.insert(
             "places",
             null,
             ContentValues().apply {
                 put("name", name)
+                put("address", address)
                 put("latitude", latitude)
                 put("longitude", longitude)
                 put("created_ms", System.currentTimeMillis())
+                put("geocoded_ms", System.currentTimeMillis())
             }
+        )
+    }
+
+    fun updatePlaceDetails(placeId: Long, name: String, address: String) {
+        val values = ContentValues().apply {
+            put("name", name)
+            put("address", address)
+            put("geocoded_ms", System.currentTimeMillis())
+        }
+        runCatching { writableDatabase.update("places", values, "id=?", arrayOf(placeId.toString())) }
+    }
+
+    fun markPlaceGeocodeAttempted(placeId: Long) {
+        runCatching {
+            writableDatabase.update(
+                "places",
+                ContentValues().apply { put("geocoded_ms", System.currentTimeMillis()) },
+                "id=?",
+                arrayOf(placeId.toString())
+            )
+        }
+    }
+
+    /** مکان‌هایی که هنوز نشانی فارسی دقیق برایشان ثبت نشده تا در پس‌زمینه تکمیل شوند. */
+    fun nextPlacesNeedingGeocode(limit: Int): List<Triple<Long, Double, Double>> = readableDatabase.rawQuery(
+        "SELECT id, latitude, longitude FROM places WHERE geocoded_ms=0 ORDER BY id LIMIT ?",
+        arrayOf(limit.toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(Triple(cursor.getLong(0), cursor.getDouble(1), cursor.getDouble(2)))
+        }
+    }
+
+    fun placesNeedingGeocodeCount(): Int = scalar("SELECT COUNT(*) FROM places WHERE geocoded_ms=0")
+
+    fun geocodeCacheGet(cell: String): Pair<String, String>? = readableDatabase.rawQuery(
+        "SELECT name, address FROM geocode_cache WHERE cell=?",
+        arrayOf(cell)
+    ).use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0) to cursor.getString(1) else null
+    }
+
+    fun geocodeCachePut(cell: String, name: String, address: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertWithOnConflict(
+                "geocode_cache",
+                null,
+                ContentValues().apply {
+                    put("cell", cell)
+                    put("name", name)
+                    put("address", address)
+                    put("created_ms", System.currentTimeMillis())
+                },
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+            val count = scalar("SELECT COUNT(*) FROM geocode_cache")
+            if (count > 4000) {
+                db.execSQL(
+                    "DELETE FROM geocode_cache WHERE cell IN (SELECT cell FROM geocode_cache ORDER BY created_ms ASC LIMIT ?)",
+                    arrayOf((count - 4000).toString())
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun mediaLocationBase(mediaUri: String): MediaLocationBase? = readableDatabase.rawQuery(
+        """SELECT m.latitude, m.longitude, p.name, p.address
+            FROM media m LEFT JOIN places p ON p.id=m.place_id
+            WHERE m.uri=? LIMIT 1""",
+        arrayOf(mediaUri)
+    ).use { cursor ->
+        if (!cursor.moveToFirst()) return@use null
+        MediaLocationBase(
+            latitude = if (cursor.isNull(0)) null else cursor.getDouble(0),
+            longitude = if (cursor.isNull(1)) null else cursor.getDouble(1),
+            placeName = if (cursor.isNull(2)) null else cursor.getString(2),
+            placeAddress = if (cursor.isNull(3)) null else cursor.getString(3)
         )
     }
 
@@ -3088,10 +3243,10 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     }
 
     fun allPlaces(): List<PlaceSummary> = readableDatabase.rawQuery(
-        """SELECT p.id, p.name, p.latitude, p.longitude,
+        """SELECT p.id, p.name, p.address, p.latitude, p.longitude,
             (SELECT COUNT(*) FROM media m WHERE m.place_id=p.id),
             (SELECT m.uri FROM media m WHERE m.place_id=p.id ORDER BY m.date_taken DESC LIMIT 1)
-            FROM places p ORDER BY 5 DESC, p.id ASC""",
+            FROM places p ORDER BY 6 DESC, p.id ASC""",
         null
     ).use { cursor ->
         buildList {
@@ -3100,10 +3255,11 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                     PlaceSummary(
                         id = cursor.getLong(0),
                         name = cursor.getString(1),
-                        latitude = cursor.getDouble(2),
-                        longitude = cursor.getDouble(3),
-                        mediaCount = cursor.getInt(4),
-                        previewUri = if (cursor.isNull(5)) null else cursor.getString(5)
+                        address = if (cursor.isNull(2)) "" else cursor.getString(2),
+                        latitude = cursor.getDouble(3),
+                        longitude = cursor.getDouble(4),
+                        mediaCount = cursor.getInt(5),
+                        previewUri = if (cursor.isNull(6)) null else cursor.getString(6)
                     )
                 )
             }

@@ -126,7 +126,10 @@ import com.smartarchive.tv.data.BackupVerificationProgress
 import com.smartarchive.tv.data.DuplicateCleanupEligibility
 import com.smartarchive.tv.data.DuplicateCleanupState
 import com.smartarchive.tv.data.MediaEntry
+import com.smartarchive.tv.data.MediaLocation
 import com.smartarchive.tv.data.MediaPage
+import com.smartarchive.tv.data.formatPersianLatLng
+import com.smartarchive.tv.data.toPersianDigits
 import com.smartarchive.tv.data.MediaTimelineBuilder
 import com.smartarchive.tv.data.MediaTimelineItem
 import com.smartarchive.tv.data.PersonCluster
@@ -237,6 +240,7 @@ fun ArchiveScreen(
     loadPlaces: suspend (Int) -> PlacesPage,
     loadPlaceMedia: suspend (Long, Int) -> MediaPage,
     loadPlaceSuggestions: suspend (Long, Int) -> PlaceSuggestionsPage,
+    loadMediaLocation: suspend (String) -> MediaLocation?,
     onAcceptPlaceSuggestion: (String) -> Unit,
     onDismissPlaceSuggestion: (String) -> Unit,
     onOpenPlaces: () -> Unit,
@@ -513,6 +517,16 @@ fun ArchiveScreen(
                                 )
                             }
                         }
+                        ArchiveSection.Places -> {
+                            if (!canReadMediaLocation) {
+                                TvButton(
+                                    text = "اجازهٔ مکان عکس‌ها",
+                                    onClick = onRequestMediaPermission,
+                                    style = TvButtonStyle.Secondary,
+                                    dense = true
+                                )
+                            }
+                        }
                         ArchiveSection.People -> {
                             if (currentPerson != null) {
                                 TvButton(
@@ -551,6 +565,7 @@ fun ArchiveScreen(
                     PeopleView(
                         people = state.people,
                         hasMore = state.peopleHasMore,
+                        pendingAnalysis = state.counts.pendingAnalysis,
                         onLoadMore = onLoadMorePeople,
                         onSelect = { currentPerson = it }
                     )
@@ -800,6 +815,7 @@ fun ArchiveScreen(
                 onToggleMediaFavorite(entry.uri, favorite)
             },
             manualLabels = manualLabels,
+            loadLocation = loadMediaLocation,
             onAddManualTag = { label ->
                 onAddManualTag(entry.uri, label)
                 manualTagRevision += 1
@@ -1781,6 +1797,11 @@ private fun AddToCollectionDialog(
     )
 }
 
+private data class LocationUiState(
+    val loading: Boolean,
+    val location: MediaLocation?
+)
+
 @Composable
 private fun MediaDetailDialog(
     entry: MediaEntry,
@@ -1789,6 +1810,7 @@ private fun MediaDetailDialog(
     sensitive: Boolean,
     favorite: Boolean,
     manualLabels: List<String>,
+    loadLocation: suspend (String) -> MediaLocation?,
     similarLookupBusy: Boolean,
     similarLookupMessage: String,
     onDismiss: () -> Unit,
@@ -1800,6 +1822,13 @@ private fun MediaDetailDialog(
     onFindSimilar: () -> Unit
 ) {
     var showDetails by remember(entry.uri) { mutableStateOf(false) }
+    val locationState by produceState<LocationUiState>(
+        initialValue = LocationUiState(loading = true, location = null),
+        entry.uri
+    ) {
+        val result = runCatching { loadLocation(entry.uri) }.getOrNull()
+        value = LocationUiState(loading = false, location = result)
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -1866,6 +1895,8 @@ private fun MediaDetailDialog(
                     sensitive = sensitive,
                     favorite = favorite,
                     manualLabels = manualLabels,
+                    location = locationState.location,
+                    locationLoading = locationState.loading,
                     similarLookupBusy = similarLookupBusy,
                     similarLookupMessage = similarLookupMessage,
                     onAddToCollection = onAddToCollection,
@@ -2039,6 +2070,8 @@ private fun MediaDetailsPanel(
     sensitive: Boolean,
     favorite: Boolean,
     manualLabels: List<String>,
+    location: MediaLocation?,
+    locationLoading: Boolean,
     similarLookupBusy: Boolean,
     similarLookupMessage: String,
     onAddToCollection: () -> Unit,
@@ -2068,6 +2101,27 @@ private fun MediaDetailsPanel(
             DetailLine("اندازه", formatBytes(entry.sizeBytes))
             if (entry.width > 0 && entry.height > 0) DetailLine("ابعاد", "${entry.width} × ${entry.height}")
             if (entry.durationMs > 0) DetailLine("مدت", formatDuration(entry.durationMs))
+            Text("موقعیت مکانی", color = Gold, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            when {
+                locationLoading -> Text("در حال یافتن موقعیت…", color = Muted, fontSize = 13.sp)
+                location == null -> Text("مکانی در فرادادهٔ این فایل ثبت نشده است", color = Muted, fontSize = 13.sp)
+                else -> {
+                    if (location.name.isNotBlank()) DetailLine("مکان", location.name)
+                    if (location.address.isNotBlank() && location.address != location.name) {
+                        DetailLine("نشانی", location.address)
+                    }
+                    val latitude = location.latitude
+                    val longitude = location.longitude
+                    if (latitude != null && longitude != null) {
+                        DetailLine("مختصات دقیق", formatPersianLatLng(latitude, longitude))
+                    }
+                    if (location.fromPlaceSuggestion) {
+                        Text("این مکان به‌صورت پیشنهادی به عکس نسبت داده شده است", color = Muted, fontSize = 12.sp)
+                    } else if (!location.precise) {
+                        Text("نشانی دقیق‌تر پس از اتصال به اینترنت نمایش داده می‌شود", color = Muted, fontSize = 12.sp)
+                    }
+                }
+            }
             if (!entry.analyzed) {
                 Text("تحلیل در صف پس‌زمینه است", color = Muted, fontSize = 15.sp)
             } else if (entry.analysisError.isNotBlank()) {
@@ -2176,9 +2230,10 @@ private fun ManualTagsSection(
 }
 
 @Composable
-private fun DetailLine(label: String, value: String) {    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+private fun DetailLine(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, color = Muted, fontSize = 14.sp)
-        Text(value, color = Paper, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(value, color = Paper, fontSize = 16.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -2244,6 +2299,7 @@ private fun formatSimilarity(confidence: Float): String =
 private fun PeopleView(
     people: List<PersonCluster>,
     hasMore: Boolean,
+    pendingAnalysis: Int,
     onLoadMore: suspend () -> Unit,
     onSelect: (PersonCluster) -> Unit
 ) {
@@ -2269,7 +2325,26 @@ private fun PeopleView(
         }
         if (people.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("هنوز چهره‌ای برای بازبینی پیدا نشده است", color = Muted, fontSize = 22.sp)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (pendingAnalysis > 0) {
+                        CircularProgressIndicator(color = AppAccent, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
+                        Text(
+                            "در حال تحلیل چهره‌ها و برچسب‌ها… ${toPersianDigits(pendingAnalysis.toString())} فایل در صف",
+                            color = Paper,
+                            fontSize = 20.sp
+                        )
+                        Text(
+                            "چهره‌های شناسایی‌شده به‌تدریج اینجا گروه‌بندی می‌شوند.",
+                            color = Muted,
+                            fontSize = 15.sp
+                        )
+                    } else {
+                        Text("هنوز چهره‌ای برای بازبینی پیدا نشده است", color = Muted, fontSize = 22.sp)
+                    }
+                }
             }
         } else {
             LazyVerticalGrid(
