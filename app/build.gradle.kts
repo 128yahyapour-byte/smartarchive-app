@@ -12,8 +12,8 @@ android {
         applicationId = "com.smartarchive.tv"
         minSdk = 29
         targetSdk = 34
-        versionCode = 10
-        versionName = "0.3.7"
+        versionCode = 11
+        versionName = "0.3.8"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")

@@ -52,12 +52,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val Panel = Color(0xFFFFFFFF)
-private val Raised = Color(0xFFE5E5EA)
-private val Mint = Color(0xFF007AFF)
-private val Gold = Color(0xFFFF9500)
-private val Paper = Color(0xFF1C1C1E)
-private val Muted = Color(0xFF8E8E93)
 
 @Composable
 fun FavoritesView(
@@ -105,7 +99,7 @@ fun FavoritesView(
             Button(
                 onClick = onStartSlideshow,
                 enabled = entries.isNotEmpty(),
-                colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Paper)
+                colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink)
             ) {
                 Text("نمایش اسلایدی علاقه‌مندی‌ها")
             }
@@ -167,7 +161,7 @@ private fun FavoriteCard(entry: MediaEntry, onClick: () -> Unit) {
             .onFocusChanged { focused = it.isFocused },
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = Panel),
-        border = if (focused) BorderStroke(3.dp, Mint) else BorderStroke(1.dp, Color(0xFFD1D1D6)),
+        border = if (focused) BorderStroke(3.dp, Mint) else BorderStroke(1.dp, Line),
         elevation = CardDefaults.cardElevation(defaultElevation = if (focused) 7.dp else 1.dp)
     ) {
         FavoriteThumbnail(entry = entry, modifier = Modifier.fillMaxWidth().height(112.dp))

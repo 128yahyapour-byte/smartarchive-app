@@ -36,13 +36,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val Panel = Color(0xFFFFFFFF)
-private val Raised = Color(0xFFE5E5EA)
-private val Mint = Color(0xFF007AFF)
-private val Gold = Color(0xFFFF9500)
-private val Paper = Color(0xFF1C1C1E)
-private val Muted = Color(0xFF8E8E93)
-private val Line = Color(0xFFD1D1D6)
 
 private enum class FileSort { NAME, DATE, SIZE }
 
@@ -154,7 +147,7 @@ fun FileManagerView(treeSources: List<Pair<String, String>>) {
                 ) {
                     Text(
                         root.label,
-                        color = if (active) Color.White else Paper,
+                        color = if (active) Ink else Paper,
                         fontSize = 14.sp,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                     )
@@ -260,8 +253,8 @@ private fun FileRow(entry: BrowserEntry, onClick: () -> Unit) {
 private fun TypeBadge(entry: BrowserEntry) {
     val tint = when {
         entry.isDirectory -> Mint
-        entry.mimeType.startsWith("image/") -> Color(0xFF34C759)
-        entry.mimeType.startsWith("video/") -> Color(0xFFAF52DE)
+        entry.mimeType.startsWith("image/") -> Color(0xFF34D399)
+        entry.mimeType.startsWith("video/") -> Color(0xFFC084FC)
         entry.mimeType.startsWith("audio/") -> Gold
         else -> Muted
     }

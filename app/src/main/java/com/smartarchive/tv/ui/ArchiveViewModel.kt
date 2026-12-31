@@ -77,6 +77,8 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.CancellationException
 
 data class ArchiveUiState(
+    val isInitialLoading: Boolean = true,
+    val loadError: String = "",
     val media: List<MediaEntry> = emptyList(),
     val mediaTimeline: List<MediaTimelineItem> = emptyList(),
     val mediaHasMore: Boolean = false,
@@ -158,17 +160,40 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun refreshInternal(resetMedia: Boolean) {
         // Phase 1: only the queries needed to paint the gallery and header.
-        val firstPage = database.mediaPage(limit = MEDIA_PAGE_SIZE)
-        val collections = database.collections()
-        val counts = database.counts()
-        val sensitiveUris = database.sensitiveUris().toSet()
-        val favoriteUris = database.favoriteUris().toSet()
-        val screensaverEnabled = database.screensaverEnabled()
-        val screensaverCollectionId = database.screensaverCollectionId()
-        val autoBackupEnabled = database.autoBackupEnabled()
-        val autoBackupIntervalDays = database.autoBackupIntervalDays()
-        val treeSources = database.folderSources()
-        val backup = database.backupState()
+        val firstPage: MediaPage
+        val collections: List<ArchiveCollection>
+        val counts: ArchiveCounts
+        val sensitiveUris: Set<String>
+        val favoriteUris: Set<String>
+        val screensaverEnabled: Boolean
+        val screensaverCollectionId: Long?
+        val autoBackupEnabled: Boolean
+        val autoBackupIntervalDays: Int
+        val treeSources: List<Pair<String, String>>
+        val backup: BackupState
+        try {
+            firstPage = database.mediaPage(limit = MEDIA_PAGE_SIZE)
+            collections = database.collections()
+            counts = database.counts()
+            sensitiveUris = database.sensitiveUris().toSet()
+            favoriteUris = database.favoriteUris().toSet()
+            screensaverEnabled = database.screensaverEnabled()
+            screensaverCollectionId = database.screensaverCollectionId()
+            autoBackupEnabled = database.autoBackupEnabled()
+            autoBackupIntervalDays = database.autoBackupIntervalDays()
+            treeSources = database.folderSources()
+            backup = database.backupState()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            _state.update {
+                it.copy(
+                    isInitialLoading = false,
+                    loadError = error.message ?: "بارگذاری آرشیو انجام نشد"
+                )
+            }
+            return
+        }
 
         mediaMutex.withLock {
             val latest = _state.value
@@ -192,6 +217,8 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             }
             _state.update { state ->
                 state.copy(
+                    isInitialLoading = false,
+                    loadError = "",
                     media = mergedMedia,
                     mediaTimeline = timeline,
                     mediaHasMore = mediaHasMore,
@@ -210,55 +237,61 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         }
 
         // Phase 2: slower progress/status queries; the gallery is already on screen.
-        val videoSceneProgress = database.videoSceneProgress()
-        val similarityProgress = database.similarityProgress()
-        val placeProgress = database.placeProgress()
-        val memoriesPending = database.memoriesPendingCount()
-        val camerasPending = database.camerasPendingCount()
-        val sourceProgress = database.sourceProgress().map { row ->
-            row.copy(label = sourceLabelOf(row.sourceUri, treeSources))
-        }
-        val backupDestination = database.backupDestination()
-        val dashboardDrives = buildList {
-            treeSources.forEach { (uri, label) ->
-                add(DriveSpaceRow(label, uri, DriveHealth.freeBytesOf(getApplication(), uri)))
+        try {
+            val videoSceneProgress = database.videoSceneProgress()
+            val similarityProgress = database.similarityProgress()
+            val placeProgress = database.placeProgress()
+            val memoriesPending = database.memoriesPendingCount()
+            val camerasPending = database.camerasPendingCount()
+            val sourceProgress = database.sourceProgress().map { row ->
+                row.copy(label = sourceLabelOf(row.sourceUri, treeSources))
             }
-            backupDestination.takeIf { it.isNotBlank() }?.let { destination ->
-                if (none { it.sourceUri == destination }) {
-                    add(
-                        DriveSpaceRow(
-                            "مقصد پشتیبان",
-                            destination,
-                            DriveHealth.freeBytesOf(getApplication(), destination)
+            val backupDestination = database.backupDestination()
+            val dashboardDrives = buildList {
+                treeSources.forEach { (uri, label) ->
+                    add(DriveSpaceRow(label, uri, DriveHealth.freeBytesOf(getApplication(), uri)))
+                }
+                backupDestination.takeIf { it.isNotBlank() }?.let { destination ->
+                    if (none { it.sourceUri == destination }) {
+                        add(
+                            DriveSpaceRow(
+                                "مقصد پشتیبان",
+                                destination,
+                                DriveHealth.freeBytesOf(getApplication(), destination)
+                            )
                         )
-                    )
+                    }
                 }
             }
-        }
-        val scanningSourceLabel = when {
-            counts.pendingScan <= 0 -> ""
-            else -> {
-                val scanningUri = database.nextUnscannedSource()
-                if (scanningUri != null) sourceLabelOf(scanningUri, treeSources) else "حافظهٔ دستگاه"
+            val scanningSourceLabel = when {
+                counts.pendingScan <= 0 -> ""
+                else -> {
+                    val scanningUri = database.nextUnscannedSource()
+                    if (scanningUri != null) sourceLabelOf(scanningUri, treeSources) else "حافظهٔ دستگاه"
+                }
             }
-        }
-        val lastBackupAt = database.lastBackupFinishedMs()
-        val lastVerifyAt = database.lastVerifyAtMs()
-        val cleanupTotals = database.cleanupTotals()
-        _state.update { state ->
-            state.copy(
-                videoSceneProgress = videoSceneProgress,
-                similarityProgress = similarityProgress,
-                placeProgress = placeProgress,
-                memoriesPending = memoriesPending,
-                camerasPending = camerasPending,
-                sourceProgress = sourceProgress,
-                scanningSourceLabel = scanningSourceLabel,
-                dashboardDrives = dashboardDrives,
-                lastBackupAt = lastBackupAt,
-                lastVerifyAt = lastVerifyAt,
-                cleanupTotals = cleanupTotals
-            )
+            val lastBackupAt = database.lastBackupFinishedMs()
+            val lastVerifyAt = database.lastVerifyAtMs()
+            val cleanupTotals = database.cleanupTotals()
+            _state.update { state ->
+                state.copy(
+                    videoSceneProgress = videoSceneProgress,
+                    similarityProgress = similarityProgress,
+                    placeProgress = placeProgress,
+                    memoriesPending = memoriesPending,
+                    camerasPending = camerasPending,
+                    sourceProgress = sourceProgress,
+                    scanningSourceLabel = scanningSourceLabel,
+                    dashboardDrives = dashboardDrives,
+                    lastBackupAt = lastBackupAt,
+                    lastVerifyAt = lastVerifyAt,
+                    cleanupTotals = cleanupTotals
+                )
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // The gallery and header are already usable; background status will retry later.
         }
     }
 
@@ -485,9 +518,29 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
     fun startMediaStoreIndexing() {
         viewModelScope.launch(Dispatchers.IO) {
             database.addMediaStoreSource()
-            database.resetScanCheckpoints()
+            val hadMedia = runCatching { database.counts().media > 0 }.getOrDefault(false)
+            if (!hadMedia) database.resetScanCheckpoints()
             ArchiveScheduler.schedule(getApplication())
             refresh()
+        }
+    }
+
+    /** Called once after startup when media permission is available: starts the first scan if empty. */
+    fun startInitialMediaScanIfNeeded() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val counts = database.counts()
+                when {
+                    counts.media == 0 && counts.pendingScan == 0 -> {
+                        database.addMediaStoreSource()
+                        database.resetScanCheckpoints()
+                        ArchiveScheduler.schedule(getApplication())
+                        refresh()
+                    }
+                    counts.pendingScan > 0 -> ArchiveScheduler.schedule(getApplication())
+                }
+            } catch (_: Exception) {
+            }
         }
     }
 

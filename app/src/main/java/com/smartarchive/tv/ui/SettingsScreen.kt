@@ -36,13 +36,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smartarchive.tv.data.ArchiveCollection
 
-private val Ink = Color(0xFFF2F2F7)
-private val Panel = Color(0xFFFFFFFF)
-private val Raised = Color(0xFFE5E5EA)
-private val Mint = Color(0xFF007AFF)
-private val Gold = Color(0xFFFF9500)
-private val Paper = Color(0xFF1C1C1E)
-private val Muted = Color(0xFF8E8E93)
 
 @Composable
 fun SettingsView(

@@ -43,10 +43,10 @@ internal fun MediaImageThumbnail(
         uri?.let { value -> thumbnailModel(context, value, isVideo) }
     }
     Box(
-        modifier = modifier.background(Color(0xFFE5E5EA)),
+        modifier = modifier.background(Raised),
         contentAlignment = Alignment.Center
     ) {
-        Text(placeholderText, color = Color(0xFF8E8E93), fontSize = 14.sp)
+        Text(placeholderText, color = Muted, fontSize = 14.sp)
         if (uri != null) {
             AsyncImage(
                 model = model,

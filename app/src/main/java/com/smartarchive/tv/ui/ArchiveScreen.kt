@@ -6,6 +6,12 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Size
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -13,6 +19,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,26 +41,29 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,6 +83,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -79,11 +92,12 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -96,6 +110,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.smartarchive.tv.R
 import com.smartarchive.tv.data.ArchiveCollection
 import com.smartarchive.tv.data.ArchiveCounts
 import com.smartarchive.tv.data.CameraGroup
@@ -152,36 +167,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
-
-private val Ink = Color(0xFFF2F2F7)
-private val Panel = Color(0xFFFFFFFF)
-private val Raised = Color(0xFFE5E5EA)
-private val Mint = Color(0xFF007AFF)
-private val Gold = Color(0xFFFF9500)
-private val Paper = Color(0xFF1C1C1E)
-private val Muted = Color(0xFF8E8E93)
-
-@Composable
-fun SmartArchiveTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Mint,
-            onPrimary = Ink,
-            secondary = Gold,
-            onSecondary = Ink,
-            background = Ink,
-            onBackground = Paper,
-            surface = Panel,
-            onSurface = Paper,
-            surfaceVariant = Raised,
-            onSurfaceVariant = Muted
-        )
-    ) {
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            content()
-        }
-    }
-}
 
 @Composable
 fun ArchiveScreen(
@@ -288,23 +273,25 @@ fun ArchiveScreen(
     loadArrangeMoveErrors: suspend (Long, Int) -> ArrangeMoveErrorsPage,
     loadCleanupRuns: suspend (Int) -> CleanupRunsPage,
     loadCleanupRunFiles: suspend (Long, Int) -> CleanupFileStatusPage,
-    onOpenCleanupHistory: () -> Unit
+    onOpenCleanupHistory: () -> Unit,
+    onRefresh: () -> Unit
 ) {
-    var showCollections by remember { mutableStateOf(false) }
-    var showPeople by remember { mutableStateOf(false) }
-    var showSearch by remember { mutableStateOf(false) }
-    var showVideoScenes by remember { mutableStateOf(false) }
-    var showSimilarMedia by remember { mutableStateOf(false) }
-    var showBackup by remember { mutableStateOf(false) }
-    var showPlaces by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
-    var showArrange by remember { mutableStateOf(false) }
-    var showCleanupHistory by remember { mutableStateOf(false) }
-    var showDashboard by remember { mutableStateOf(false) }
-    var showFavorites by remember { mutableStateOf(false) }
-    var showMemories by remember { mutableStateOf(false) }
-    var showCameras by remember { mutableStateOf(false) }
-    var showFileManager by remember { mutableStateOf(false) }
+    var section by remember { mutableStateOf(ArchiveSection.Gallery) }
+    val showCollections = section == ArchiveSection.Collections
+    val showPeople = section == ArchiveSection.People
+    val showSearch = section == ArchiveSection.Search
+    val showVideoScenes = section == ArchiveSection.Scenes
+    val showSimilarMedia = section == ArchiveSection.Similar
+    val showBackup = section == ArchiveSection.Backup
+    val showPlaces = section == ArchiveSection.Places
+    val showSettings = section == ArchiveSection.Settings
+    val showArrange = section == ArchiveSection.Arrange
+    val showCleanupHistory = section == ArchiveSection.History
+    val showDashboard = section == ArchiveSection.Dashboard
+    val showFavorites = section == ArchiveSection.Favorites
+    val showMemories = section == ArchiveSection.Memories
+    val showCameras = section == ArchiveSection.Cameras
+    val showFileManager = section == ArchiveSection.Files
     var pendingSimilarKey by remember { mutableStateOf<SimilarGroupKey?>(null) }
     val screenScope = rememberCoroutineScope()
     var slideshowSource by remember { mutableStateOf<SlideshowSource?>(null) }
@@ -314,11 +301,12 @@ fun ArchiveScreen(
     var collectionTimeline by remember { mutableStateOf<List<MediaTimelineItem>>(emptyList()) }
     val collectionTimelineBuilder = remember { MediaTimelineBuilder() }
     var collectionHasMore by remember { mutableStateOf(false) }
+    var collectionLoading by remember { mutableStateOf(false) }
     var selectedMedia by remember { mutableStateOf<MediaEntry?>(null) }
     var selectedMediaPositionMs by remember { mutableStateOf(0L) }
     var showCreateCollection by remember { mutableStateOf(false) }
     var collectionTarget by remember { mutableStateOf<MediaEntry?>(null) }
-    val firstActionFocus = remember { FocusRequester() }
+    val contentFocus = remember { FocusRequester() }
 
     fun openMedia(entry: MediaEntry, positionMs: Long = 0L) {
         selectedMediaPositionMs = positionMs.coerceAtLeast(0L)
@@ -336,34 +324,14 @@ fun ArchiveScreen(
         )
     }
 
-    fun navigateToSection(section: String) {
-        showCollections = false
-        showPeople = false
-        showSearch = false
-        showVideoScenes = false
-        showSimilarMedia = false
-        showBackup = false
-        showPlaces = false
-        showSettings = false
-        showArrange = false
-        showCleanupHistory = false
-        showDashboard = false
-        showFavorites = false
-        showMemories = false
-        showCameras = false
-        showFileManager = false
+    fun selectSection(target: ArchiveSection) {
+        section = target
         currentPerson = null
         currentCollection = null
-        when (section) {
-            "settings" -> showSettings = true
-            "files" -> showFileManager = true
-            "scenes" -> showVideoScenes = true
-            "similar" -> showSimilarMedia = true
-            "arrange" -> showArrange = true
-            "backup" -> showBackup = true
-            "history" -> showCleanupHistory = true
-            else -> { }
-        }
+    }
+
+    fun navigateToSection(target: String) {
+        selectSection(ArchiveSection.fromKey(target))
     }
 
     var dismissedVersion by remember { mutableStateOf("") }
@@ -387,8 +355,6 @@ fun ArchiveScreen(
     }
     LaunchedEffect(Unit) {
         if (state.updatePhase == "idle") onCheckAppUpdate()
-        delay(250)
-        runCatching { firstActionFocus.requestFocus() }
     }
     LaunchedEffect(currentCollection?.id) {
         val collectionId = currentCollection?.id
@@ -396,16 +362,22 @@ fun ArchiveScreen(
             collectionMedia = emptyList()
             collectionTimeline = emptyList()
             collectionHasMore = false
+            collectionLoading = false
         } else {
-            val page = loadCollection(collectionId, 0)
-            val timeline = withContext(Dispatchers.Default) {
-                collectionTimelineBuilder.reset()
-                collectionTimelineBuilder.appendAll(page.entries)
-                collectionTimelineBuilder.snapshot()
+            collectionLoading = true
+            try {
+                val page = loadCollection(collectionId, 0)
+                val timeline = withContext(Dispatchers.Default) {
+                    collectionTimelineBuilder.reset()
+                    collectionTimelineBuilder.appendAll(page.entries)
+                    collectionTimelineBuilder.snapshot()
+                }
+                collectionMedia = page.entries
+                collectionTimeline = timeline
+                collectionHasMore = page.hasMore
+            } finally {
+                collectionLoading = false
             }
-            collectionMedia = page.entries
-            collectionTimeline = timeline
-            collectionHasMore = page.hasMore
         }
     }
     LaunchedEffect(showPeople) {
@@ -417,433 +389,151 @@ fun ArchiveScreen(
     LaunchedEffect(state.peopleRevision, currentPerson?.id) {
         if (currentPerson != null && state.people.none { it.id == currentPerson?.id }) currentPerson = null
     }
-    BackHandler(enabled = (currentCollection != null || currentPerson != null) && selectedMedia == null) {
-        currentCollection = null
-        currentPerson = null
+    LaunchedEffect(section, currentCollection?.id, currentPerson?.id, state.isInitialLoading, state.media.isEmpty(), state.loadError) {
+        if (state.isInitialLoading || selectedMedia != null) return@LaunchedEffect
+        delay(220)
+        runCatching { contentFocus.requestFocus() }
+    }
+    BackHandler(
+        enabled = selectedMedia == null && (currentPerson != null || currentCollection != null || section != ArchiveSection.Gallery)
+    ) {
+        when {
+            currentPerson != null -> currentPerson = null
+            currentCollection != null -> currentCollection = null
+            section != ArchiveSection.Gallery -> selectSection(ArchiveSection.Gallery)
+        }
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = Ink) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 42.dp, vertical = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+    val topPendingSource = state.sourceProgress
+        .filter { it.pendingCount > 0 }
+        .maxByOrNull { it.pendingCount }
+    val headerTitle: String
+    val headerSubtitle: String
+    when {
+        section == ArchiveSection.Collections && currentCollection != null -> {
+            headerTitle = currentCollection?.name.orEmpty()
+            headerSubtitle = "${currentCollection?.itemCount ?: 0} فایل در این مجموعه"
+        }
+        section == ArchiveSection.People && currentPerson != null -> {
+            val person = state.people.firstOrNull { it.id == currentPerson?.id } ?: currentPerson
+            headerTitle = person?.name?.ifBlank { "گروه بی‌نام #${person.id}" }.orEmpty()
+            headerSubtitle = "${person?.faceCount ?: 0} چهره · ${person?.reviewCount ?: 0} نیازمند بازبینی"
+        }
+        else -> {
+            headerTitle = section.title
+            headerSubtitle = when {
+                state.scanningSourceLabel.isNotBlank() ->
+                    "در حال فهرست‌سازی «${state.scanningSourceLabel}» · ${state.counts.pendingScan} پوشه مانده"
+                state.counts.pendingAnalysis > 0 ->
+                    "در حال آماده‌سازی آرشیو · ${state.counts.pendingAnalysis} فایل مانده" +
+                        (topPendingSource?.let { " · بیشتر از «${it.label}»" } ?: "")
+                else -> section.subtitle
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.horizontalGradient(listOf(AppBackgroundAlt, AppBackground, AppBackground)))
+    ) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            AppNavigationRail(
+                selected = section,
+                onSelect = ::selectSection,
+                mediaCount = state.counts.media,
+                pendingCount = state.counts.pendingScan + state.counts.pendingAnalysis,
+                scanning = state.scanningSourceLabel.isNotBlank()
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(start = 26.dp, end = 32.dp, top = 20.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("آرشیو عکس و ویدیو", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Paper)
-                    val topPendingSource = state.sourceProgress
-                        .filter { it.pendingCount > 0 }
-                        .maxByOrNull { it.pendingCount }
-                    Text(
-                        text = when {
-                            state.scanningSourceLabel.isNotBlank() ->
-                                "در حال فهرست‌سازی منبع «${state.scanningSourceLabel}» · ${state.counts.pendingScan} پوشه مانده"
-                            state.counts.pendingAnalysis > 0 ->
-                                "در حال آماده‌سازی آرشیو · ${state.counts.pendingAnalysis} فایل مانده" +
-                                    (topPendingSource?.let { " · بیشتر از «${it.label}»" } ?: "")
-                            else -> "محلی و خصوصی · فایل‌های اصلی بدون تغییر می‌مانند"
-                        },
-                        color = Muted,
-                        fontSize = 16.sp
-                    )
-                }
-                Text("${state.counts.media} فایل", color = Mint, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                if (!showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && !showDashboard && !showFavorites && currentCollection == null) {
-                    OutlinedButton(
-                        onClick = { slideshowSource = SlideshowSource.gallery() },
-                        enabled = state.counts.media > 0
-                    ) { Text("نمایش اسلایدی") }
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(
-                    onClick = onChooseFolder,
-                    modifier = Modifier.focusRequester(firstActionFocus),
-                    colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink)
+                AppTopBar(
+                    title = headerTitle,
+                    subtitle = headerSubtitle,
+                    pendingCount = state.counts.pendingScan + state.counts.pendingAnalysis,
+                    scanning = state.scanningSourceLabel.isNotBlank()
                 ) {
-                    Text("افزودن پوشه یا USB")
-                }
-                OutlinedButton(onClick = onRequestMediaPermission) {
-                    Text(
-                        when {
-                            !canReadMedia -> "اجازهٔ عکس و ویدیو"
-                            !canReadMediaLocation -> "اجازهٔ مکان عکس‌ها"
-                            else -> "دسترسی به رسانه‌ها"
-                        }
-                    )
-                }
-                OutlinedButton(onClick = onStartIndexing) {
-                    Text("شروع / ادامهٔ آرشیو")
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                Text("صف تحلیل: ${state.counts.pendingAnalysis}", color = Muted, fontSize = 15.sp)
-            }
-
-            if (state.sourceProgress.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
-                ) {
-                    state.sourceProgress.forEach { row ->
-                        val scanning = row.label == state.scanningSourceLabel
-                        Column(
-                            modifier = Modifier
-                                .background(
-                                    if (scanning) Mint.copy(alpha = 0.14f) else Raised,
-                                    RoundedCornerShape(10.dp)
+                    when (section) {
+                        ArchiveSection.Gallery -> {
+                            if (!canReadMedia) {
+                                TvButton(
+                                    text = "اجازهٔ دسترسی",
+                                    onClick = onRequestMediaPermission,
+                                    style = TvButtonStyle.Primary,
+                                    dense = true
                                 )
-                                .border(
-                                    1.dp,
-                                    if (scanning) Mint else Color(0xFFD1D1D6),
-                                    RoundedCornerShape(10.dp)
+                            }
+                            if (state.counts.media > 0) {
+                                TvButton(
+                                    text = "نمایش اسلایدی",
+                                    onClick = { slideshowSource = SlideshowSource.gallery() },
+                                    style = TvButtonStyle.Secondary,
+                                    dense = true
                                 )
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = row.label + if (scanning) " · در حال فهرست‌سازی" else "",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Paper
+                            }
+                            TvButton(
+                                text = "افزودن پوشه",
+                                onClick = onChooseFolder,
+                                style = TvButtonStyle.Secondary,
+                                dense = true
                             )
-                            Text(
-                                text = "${row.mediaCount} رسانه · ${row.pendingCount} در صف تحلیل",
-                                fontSize = 12.sp,
-                                color = Muted
+                            TvButton(
+                                text = "بازخوانی",
+                                onClick = onRefresh,
+                                style = TvButtonStyle.Ghost,
+                                dense = true
                             )
                         }
+                        ArchiveSection.Collections -> {
+                            if (currentCollection == null) {
+                                TvButton(
+                                    text = "مجموعهٔ جدید",
+                                    onClick = { showCreateCollection = true },
+                                    style = TvButtonStyle.Primary,
+                                    dense = true
+                                )
+                            } else {
+                                TvButton(
+                                    text = "بازگشت",
+                                    onClick = { currentCollection = null },
+                                    style = TvButtonStyle.Secondary,
+                                    dense = true
+                                )
+                                TvButton(
+                                    text = "نمایش اسلایدی",
+                                    onClick = { currentCollection?.let { slideshowSource = SlideshowSource.collection(it.id) } },
+                                    enabled = (currentCollection?.itemCount ?: 0) > 0,
+                                    style = TvButtonStyle.Primary,
+                                    dense = true
+                                )
+                            }
+                        }
+                        ArchiveSection.People -> {
+                            if (currentPerson != null) {
+                                TvButton(
+                                    text = "بازگشت به افراد",
+                                    onClick = { currentPerson = null },
+                                    style = TvButtonStyle.Secondary,
+                                    dense = true
+                                )
+                            }
+                        }
+                        else -> { }
                     }
                 }
-            }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionButton("گالری", selected = !showCollections && !showPeople && !showSearch && !showVideoScenes && !showSimilarMedia && !showBackup && !showPlaces && !showSettings && !showArrange && !showCleanupHistory && !showDashboard && !showFavorites && !showMemories && !showCameras && !showFileManager, onClick = {
-                    showCollections = false
-                    showPeople = false
-                    showSearch = false
-                    showVideoScenes = false
-                    showSimilarMedia = false
-                    showBackup = false
-                    showPlaces = false
-                    showSettings = false
-                    showArrange = false
-                    showCleanupHistory = false
-                    showDashboard = false
-                    showFavorites = false
-                    showMemories = false
-                    showCameras = false
-                    showFileManager = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                SectionButton("مجموعه‌ها", selected = showCollections, onClick = {
-                    showCollections = true
-                    showPeople = false
-                    showSearch = false
-                    showVideoScenes = false
-                    showSimilarMedia = false
-                    showBackup = false
-                    showPlaces = false
-                    showSettings = false
-                    showArrange = false
-                    showCleanupHistory = false
-                    showDashboard = false
-                    showFavorites = false
-                    showMemories = false
-                    showCameras = false
-                    showFileManager = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                SectionButton("افراد", selected = showPeople, onClick = {
-                    showPeople = true
-                    showCollections = false
-                    showSearch = false
-                    showVideoScenes = false
-                    showSimilarMedia = false
-                    showBackup = false
-                    showPlaces = false
-                    showSettings = false
-                    showArrange = false
-                    showCleanupHistory = false
-                    showDashboard = false
-                    showFavorites = false
-                    showMemories = false
-                    showCameras = false
-                    showFileManager = false
-                    currentCollection = null
-                    currentPerson = null
-                })
-                SectionButton("جست‌وجو", selected = showSearch, onClick = {
-                    showSearch = true
-                    showPeople = false
-                    showCollections = false
-                    showVideoScenes = false
-                    showSimilarMedia = false
-                    showBackup = false
-                    showPlaces = false
-                    showSettings = false
-                    showArrange = false
-                    showCleanupHistory = false
-                    showDashboard = false
-                    showFavorites = false
-                    showMemories = false
-                    showCameras = false
-                    showFileManager = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                SectionButton("صحنه‌های ویدیو", selected = showVideoScenes, onClick = {
-                    showVideoScenes = true
-                    showSearch = false
-                    showPeople = false
-                    showCollections = false
-                    showSimilarMedia = false
-                    showBackup = false
-                    showPlaces = false
-                    showSettings = false
-                    showArrange = false
-                    showCleanupHistory = false
-                    showDashboard = false
-                    showFavorites = false
-                    showMemories = false
-                    showCameras = false
-                    showFileManager = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                SectionButton("تکراری و مشابه", selected = showSimilarMedia, onClick = {
-                    showSimilarMedia = true
-                    showVideoScenes = false
-                    showSearch = false
-                    showPeople = false
-                    showCollections = false
-                    showBackup = false
-                    showPlaces = false
-                    showSettings = false
-                    showArrange = false
-                    showCleanupHistory = false
-                    showDashboard = false
-                    showFavorites = false
-                    showMemories = false
-                    showCameras = false
-                    showFileManager = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                SectionButton("پشتیبان", selected = showBackup, onClick = {
-                    showBackup = true
-                    showSimilarMedia = false
-                    showVideoScenes = false
-                    showSearch = false
-                    showPeople = false
-                    showCollections = false
-                    showPlaces = false
-                    showSettings = false
-                    showArrange = false
-                    showCleanupHistory = false
-                    showDashboard = false
-                    showFavorites = false
-                    showMemories = false
-                    showCameras = false
-                    showFileManager = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                SectionButton("مکان‌ها", selected = showPlaces, onClick = {
-                    showPlaces = true
-                    showBackup = false
-                    showSimilarMedia = false
-                    showVideoScenes = false
-                    showSearch = false
-                    showPeople = false
-                    showCollections = false
-                    showSettings = false
-                    showArrange = false
-                    showCleanupHistory = false
-                    showDashboard = false
-                    showFavorites = false
-                    showMemories = false
-                    showCameras = false
-                    showFileManager = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                SectionButton("تنظیمات", selected = showSettings, onClick = {
-                    showSettings = true
-                    showPlaces = false
-                    showBackup = false
-                    showSimilarMedia = false
-                    showVideoScenes = false
-                    showSearch = false
-                    showPeople = false
-                    showCollections = false
-                    showArrange = false
-                    showCleanupHistory = false
-                    showDashboard = false
-                    showFavorites = false
-                    showMemories = false
-                    showCameras = false
-                    showFileManager = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                SectionButton("چینش", selected = showArrange, onClick = {
-                    showArrange = true
-                    showSettings = false
-                    showPlaces = false
-                    showBackup = false
-                    showSimilarMedia = false
-                    showVideoScenes = false
-                    showSearch = false
-                    showPeople = false
-                    showCollections = false
-                    showCleanupHistory = false
-                    showDashboard = false
-                    showFavorites = false
-                    showMemories = false
-                    showCameras = false
-                    showFileManager = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                SectionButton("تاریخچهٔ پاک‌سازی", selected = showCleanupHistory, onClick = {
-                    showCleanupHistory = true
-                    showDashboard = false
-                    showFavorites = false
-                    showMemories = false
-                    showCameras = false
-                    showArrange = false
-                    showSettings = false
-                    showPlaces = false
-                    showBackup = false
-                    showSimilarMedia = false
-                    showVideoScenes = false
-                    showSearch = false
-                    showPeople = false
-                    showCollections = false
-                    showFileManager = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                SectionButton("داشبورد", selected = showDashboard, onClick = {
-                    showDashboard = true
-                    showFavorites = false
-                    showMemories = false
-                    showCameras = false
-                    showCleanupHistory = false
-                    showArrange = false
-                    showSettings = false
-                    showPlaces = false
-                    showBackup = false
-                    showSimilarMedia = false
-                    showVideoScenes = false
-                    showSearch = false
-                    showPeople = false
-                    showCollections = false
-                    showFileManager = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                SectionButton("علاقه‌مندی‌ها", selected = showFavorites, onClick = {
-                    showFavorites = true
-                    showMemories = false
-                    showCameras = false
-                    showDashboard = false
-                    showCleanupHistory = false
-                    showArrange = false
-                    showSettings = false
-                    showPlaces = false
-                    showBackup = false
-                    showSimilarMedia = false
-                    showVideoScenes = false
-                    showSearch = false
-                    showPeople = false
-                    showCollections = false
-                    showFileManager = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                SectionButton("خاطرات", selected = showMemories, onClick = {
-                    showMemories = true
-                    showCameras = false
-                    showFavorites = false
-                    showDashboard = false
-                    showCleanupHistory = false
-                    showArrange = false
-                    showSettings = false
-                    showPlaces = false
-                    showBackup = false
-                    showSimilarMedia = false
-                    showVideoScenes = false
-                    showSearch = false
-                    showPeople = false
-                    showCollections = false
-                    showFileManager = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                SectionButton("دوربین‌ها", selected = showCameras, onClick = {
-                    showCameras = true
-                    showMemories = false
-                    showFavorites = false
-                    showDashboard = false
-                    showCleanupHistory = false
-                    showArrange = false
-                    showSettings = false
-                    showPlaces = false
-                    showBackup = false
-                    showSimilarMedia = false
-                    showVideoScenes = false
-                    showSearch = false
-                    showPeople = false
-                    showCollections = false
-                    showFileManager = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                SectionButton("فایل منیجر", selected = showFileManager, onClick = {
-                    showFileManager = true
-                    showCollections = false
-                    showPeople = false
-                    showSearch = false
-                    showVideoScenes = false
-                    showSimilarMedia = false
-                    showBackup = false
-                    showPlaces = false
-                    showSettings = false
-                    showArrange = false
-                    showCleanupHistory = false
-                    showDashboard = false
-                    showFavorites = false
-                    showMemories = false
-                    showCameras = false
-                    currentPerson = null
-                    currentCollection = null
-                })
-                if (showCollections && currentCollection == null) {
-                    Button(onClick = { showCreateCollection = true }) { Text("مجموعهٔ جدید") }
-                }
-                if (currentCollection != null) {
-                    OutlinedButton(onClick = { currentCollection = null }) { Text("بازگشت به مجموعه‌ها") }
-                    Text(currentCollection?.name.orEmpty(), color = Paper, fontSize = 20.sp, modifier = Modifier.align(Alignment.CenterVertically))
-                    OutlinedButton(
-                        onClick = { currentCollection?.let { slideshowSource = SlideshowSource.collection(it.id) } },
-                        enabled = (currentCollection?.itemCount ?: 0) > 0
-                    ) { Text("نمایش اسلایدی") }
-                }
-                if (showPeople && currentPerson != null) {
-                    OutlinedButton(onClick = { currentPerson = null }) { Text("بازگشت به افراد") }
-                }
-            }
-
-            when {
-                showPeople && currentPerson != null -> {
+            when (section) {
+                ArchiveSection.People -> if (currentPerson != null) {
                     val person = state.people.firstOrNull { it.id == currentPerson?.id } ?: currentPerson!!
                     PersonDetailView(
                         person = person,
@@ -857,14 +547,15 @@ fun ArchiveScreen(
                         onMove = onMoveFaces,
                         onReview = onReviewFaces
                     )
+                } else {
+                    PeopleView(
+                        people = state.people,
+                        hasMore = state.peopleHasMore,
+                        onLoadMore = onLoadMorePeople,
+                        onSelect = { currentPerson = it }
+                    )
                 }
-                showPeople -> PeopleView(
-                    people = state.people,
-                    hasMore = state.peopleHasMore,
-                    onLoadMore = onLoadMorePeople,
-                    onSelect = { currentPerson = it }
-                )
-                showSearch -> SearchView(
+                ArchiveSection.Search -> SearchView(
                     options = searchOptions,
                     criteria = searchCriteria,
                     results = searchResults,
@@ -876,7 +567,7 @@ fun ArchiveScreen(
                     onCorrectLabels = onCorrectLabels,
                     onStartSlideshow = { slideshowSource = SlideshowSource.search(searchCriteria) }
                 )
-                showVideoScenes -> VideoScenesView(
+                ArchiveSection.Scenes -> VideoScenesView(
                     progress = videoSceneProgress,
                     loadVideos = loadVideoSceneVideos,
                     loadScenes = loadVideoScenes,
@@ -884,7 +575,7 @@ fun ArchiveScreen(
                     modalOpen = selectedMedia != null,
                     onOpenScene = { entry, positionMs -> openMedia(entry, positionMs) }
                 )
-                showSimilarMedia -> SimilarMediaView(
+                ArchiveSection.Similar -> SimilarMediaView(
                     progress = similarityProgress,
                     loadGroups = loadSimilarMediaGroups,
                     duplicateCleanup = duplicateCleanup,
@@ -898,7 +589,7 @@ fun ArchiveScreen(
                     initialGroup = pendingSimilarKey,
                     onInitialHandled = { pendingSimilarKey = null }
                 )
-                showBackup -> BackupView(
+                ArchiveSection.Backup -> BackupView(
                     backup = backupState,
                     restoreManifest = restoreManifest,
                     restoreSessions = restoreSessions,
@@ -919,7 +610,7 @@ fun ArchiveScreen(
                     onVerifyBackup = onVerifyBackup,
                     onRefresh = onRefreshBackup
                 )
-                showPlaces -> PlacesView(
+                ArchiveSection.Places -> PlacesView(
                     progress = placeProgress,
                     loadPlaces = loadPlaces,
                     loadPlaceMedia = loadPlaceMedia,
@@ -930,7 +621,7 @@ fun ArchiveScreen(
                     onStarted = onOpenPlaces,
                     onRefresh = onRefreshPlaces
                 )
-                showSettings -> SettingsView(
+                ArchiveSection.Settings -> SettingsView(
                     enabled = state.screensaverEnabled,
                     collectionId = state.screensaverCollectionId,
                     collections = state.collections,
@@ -948,7 +639,7 @@ fun ArchiveScreen(
                     onCheckUpdate = onCheckAppUpdate,
                     onDownloadInstallUpdate = onDownloadInstallUpdate
                 )
-                showArrange -> ArrangeView(
+                ArchiveSection.Arrange -> ArrangeView(
                     state = arrangeState,
                     treeSources = state.treeSources,
                     onBuild = onBuildArrangePlan,
@@ -960,13 +651,13 @@ fun ArchiveScreen(
                     onRefresh = onRefreshArrange,
                     loadMoveErrors = loadArrangeMoveErrors
                 )
-                showCleanupHistory -> CleanupHistoryView(
+                ArchiveSection.History -> CleanupHistoryView(
                     loadRuns = loadCleanupRuns,
                     loadRunFiles = loadCleanupRunFiles,
                     onOpened = onOpenCleanupHistory
                 )
-                showFileManager -> FileManagerView(treeSources = state.treeSources)
-                showDashboard -> DashboardView(
+                ArchiveSection.Files -> FileManagerView(treeSources = state.treeSources)
+                ArchiveSection.Dashboard -> DashboardView(
                     counts = state.counts,
                     videoSceneProgress = state.videoSceneProgress,
                     similarityProgress = state.similarityProgress,
@@ -979,13 +670,13 @@ fun ArchiveScreen(
                     cleanupTotals = state.cleanupTotals,
                     onNavigate = ::navigateToSection
                 )
-                showFavorites -> FavoritesView(
+                ArchiveSection.Favorites -> FavoritesView(
                     loadFavorites = loadFavorites,
                     favoriteCount = state.favoriteUris.size,
                     onOpen = { entry -> openMedia(entry) },
                     onStartSlideshow = { slideshowSource = SlideshowSource.favorites() }
                 )
-                showMemories -> MemoriesView(
+                ArchiveSection.Memories -> MemoriesView(
                     pendingCount = state.memoriesPending,
                     loadYears = loadMemoryYears,
                     loadYearMedia = loadMemoryMedia,
@@ -994,7 +685,7 @@ fun ArchiveScreen(
                     onStarted = onOpenMemories,
                     onRefresh = onRefreshMemories
                 )
-                showCameras -> CameraView(
+                ArchiveSection.Cameras -> CameraView(
                     pendingCount = state.camerasPending,
                     loadGroups = loadCameraGroups,
                     loadCameraMedia = loadCameraMedia,
@@ -1002,28 +693,29 @@ fun ArchiveScreen(
                     onStarted = onOpenCameras,
                     onRefresh = onRefreshCameras
                 )
-                state.media.isEmpty() -> EmptyArchive(canReadMedia = canReadMedia, counts = state.counts)
-                showCollections && currentCollection == null -> CollectionsView(
-                    collections = state.collections,
-                    onSelect = { collection -> currentCollection = collection }
-                )
-                else -> {
-                    val media = if (currentCollection != null) collectionMedia else state.media
-                    val timeline = if (currentCollection != null) collectionTimeline else state.mediaTimeline
-                    if (media.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("این مجموعه هنوز عکسی ندارد", color = Muted, fontSize = 22.sp)
-                        }
+                ArchiveSection.Collections -> {
+                    if (currentCollection == null) {
+                        CollectionsView(
+                            collections = state.collections,
+                            onSelect = { collection -> currentCollection = collection },
+                            onCreate = { showCreateCollection = true },
+                            focusRequester = contentFocus
+                        )
+                    } else if (collectionLoading && collectionMedia.isEmpty()) {
+                        SectionLoadingState("در حال باز کردن مجموعه…")
+                    } else if (collectionMedia.isEmpty()) {
+                        EmptySectionState(
+                            title = "این مجموعه هنوز رسانه‌ای ندارد",
+                            message = "از جزئیات هر عکس یا ویدیو، آن را به این مجموعه اضافه کن."
+                        )
                     } else {
                         val collectionId = currentCollection?.id
                         MediaTimeline(
-                            timelineItems = timeline,
-                            hasMore = if (collectionId == null) state.mediaHasMore else collectionHasMore,
+                            timelineItems = collectionTimeline,
+                            hasMore = collectionHasMore,
                             listKey = collectionId,
                             onLoadMore = {
-                                if (collectionId == null) {
-                                    onLoadMoreMedia()
-                                } else {
+                                if (collectionId != null) {
                                     val page = loadCollection(collectionId, collectionMedia.size)
                                     val newMedia = collectionMedia + page.entries
                                     val newTimeline = withContext(Dispatchers.Default) {
@@ -1035,9 +727,39 @@ fun ArchiveScreen(
                                     collectionHasMore = page.hasMore
                                 }
                             },
-                            onOpen = { openMedia(it) }
+                            onOpen = { openMedia(it) },
+                            firstItemFocusRequester = contentFocus
                         )
                     }
+                }
+                ArchiveSection.Gallery -> when {
+                    state.isInitialLoading && state.media.isEmpty() -> GalleryLoadingState()
+                    state.loadError.isNotBlank() && state.media.isEmpty() -> GalleryErrorState(
+                        message = state.loadError,
+                        onRetry = onRefresh,
+                        focusRequester = contentFocus
+                    )
+                    state.media.isEmpty() -> GalleryOnboardingState(
+                        canReadMedia = canReadMedia,
+                        canReadMediaLocation = canReadMediaLocation,
+                        counts = state.counts,
+                        scanning = state.scanningSourceLabel.isNotBlank(),
+                        onRequestPermission = onRequestMediaPermission,
+                        onChooseFolder = onChooseFolder,
+                        onStartIndexing = onStartIndexing,
+                        onRefresh = onRefresh,
+                        focusRequester = contentFocus
+                    )
+                    else -> MediaTimeline(
+                        timelineItems = state.mediaTimeline,
+                        hasMore = state.mediaHasMore,
+                        listKey = null,
+                        onLoadMore = onLoadMoreMedia,
+                        onOpen = { openMedia(it) },
+                        firstItemFocusRequester = contentFocus
+                    )
+                }
+            }
                 }
             }
         }
@@ -1101,7 +823,7 @@ fun ArchiveScreen(
                                 pendingSimilarKey = key
                                 selectedMedia = null
                                 selectedMediaPositionMs = 0L
-                                showSimilarMedia = true
+                                selectSection(ArchiveSection.Similar)
                             }
                         } finally {
                             similarLookupBusy = false
@@ -1135,45 +857,567 @@ fun ArchiveScreen(
     }
 }
 
-@Composable
-private fun SectionButton(label: String, selected: Boolean, onClick: () -> Unit) {
-    Button(
-        onClick = onClick,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (selected) Raised else Panel,
-            contentColor = if (selected) Mint else Paper
-        )
-    ) {
-        Text(label)
+private enum class ArchiveSection(
+    val key: String,
+    val label: String,
+    val title: String,
+    val subtitle: String,
+    val glyph: NavGlyphKind
+) {
+    Gallery("gallery", "گالری", "گالری رسانه‌ها", "همهٔ عکس‌ها و ویدیوها در خط زمانی", NavGlyphKind.Gallery),
+    Search("search", "جست‌وجو", "جست‌وجوی هوشمند", "بر اساس نام، فرد، برچسب، تاریخ و نوع", NavGlyphKind.Search),
+    Collections("collections", "مجموعه‌ها", "مجموعه‌ها", "آلبوم‌های شخصی و نمایش اسلایدی", NavGlyphKind.Collections),
+    People("people", "افراد", "افراد", "گروه‌بندی و نام‌گذاری چهره‌ها", NavGlyphKind.People),
+    Favorites("favorites", "علاقه‌مندی‌ها", "علاقه‌مندی‌ها", "لحظه‌های برگزیدهٔ تو", NavGlyphKind.Favorites),
+    Memories("memories", "خاطرات", "خاطرات", "روزهای به‌یادماندنی سال‌های گذشته", NavGlyphKind.Memories),
+    Cameras("cameras", "دوربین‌ها", "دوربین‌ها", "رسانه‌ها به تفکیک دستگاه", NavGlyphKind.Cameras),
+    Places("places", "مکان‌ها", "مکان‌ها", "مرور لحظه‌ها بر اساس موقعیت", NavGlyphKind.Places),
+    Scenes("scenes", "صحنه‌های ویدیو", "صحنه‌های ویدیو", "لحظه‌های کلیدی ویدیوها", NavGlyphKind.Scenes),
+    Similar("similar", "تکراری و مشابه", "تکراری و مشابه", "یافتن کپی‌ها و لحظه‌های مشابه", NavGlyphKind.Similar),
+    Files("files", "فایل‌ها", "پوشه‌ها و فایل‌ها", "مرور منبع‌های ذخیره‌سازی", NavGlyphKind.Files),
+    Arrange("arrange", "چینش", "چینش خودکار", "مرتب‌سازی فایل‌ها در پوشه‌ها", NavGlyphKind.Arrange),
+    Backup("backup", "پشتیبان", "پشتیبان و بازیابی", "پشتیبان‌گیری روی USB و بررسی سلامت", NavGlyphKind.Backup),
+    Dashboard("dashboard", "داشبورد", "داشبورد آرشیو", "نگاه کلی به وضعیت آرشیو", NavGlyphKind.Dashboard),
+    History("history", "تاریخچهٔ پاک‌سازی", "تاریخچهٔ پاک‌سازی", "گزارش حذف‌های امن انجام‌شده", NavGlyphKind.History),
+    Settings("settings", "تنظیمات", "تنظیمات", "نمایش‌آور، پشتیبان خودکار و به‌روزرسانی", NavGlyphKind.Settings);
+
+    companion object {
+        fun fromKey(key: String?): ArchiveSection =
+            entries.firstOrNull { it.key == key } ?: Gallery
     }
 }
 
 @Composable
-private fun EmptyArchive(canReadMedia: Boolean, counts: ArchiveCounts) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+private fun AppNavigationRail(
+    selected: ArchiveSection,
+    onSelect: (ArchiveSection) -> Unit,
+    mediaCount: Int,
+    pendingCount: Int,
+    scanning: Boolean
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(selected) {
+        val index = ArchiveSection.entries.indexOf(selected)
+        if (index >= 0) runCatching { listState.animateScrollToItem(index) }
+    }
+    Column(
+        modifier = Modifier
+            .width(212.dp)
+            .fillMaxHeight()
+            .background(Brush.verticalGradient(listOf(AppSurface.copy(alpha = 0.96f), AppBackgroundAlt.copy(alpha = 0.98f))))
+            .padding(horizontal = 12.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(Brush.linearGradient(listOf(AppAccent, AppAccentBlue))),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_archive),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(AppBackground),
+                    modifier = Modifier.size(24.dp),
+                    contentScale = ContentScale.Fit
+                )
+            }
+            Column {
+                Text("آرشیو هوشمند", color = AppText, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text("عکس و ویدیو", color = AppMuted, fontSize = 11.sp, maxLines = 1)
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(AppSurfaceRaised.copy(alpha = 0.55f))
+                .border(1.dp, AppBorder.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (scanning) AppGold else AppAccent)
+                )
+                Text("$mediaCount رسانه", color = AppText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
             Text(
-                if (counts.media > 0) {
-                    "${counts.media} رسانه یافت شده؛ تحلیل و نمایش در جریان است…"
-                } else {
-                    "آرشیو هنوز خالی است"
+                text = when {
+                    scanning -> "در حال فهرست‌سازی…"
+                    pendingCount > 0 -> "$pendingCount مورد در صف تحلیل"
+                    else -> "محلی و خصوصی"
                 },
-                fontSize = 28.sp,
+                color = if (pendingCount > 0) AppGold else AppMuted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+            contentPadding = PaddingValues(vertical = 2.dp)
+        ) {
+            items(ArchiveSection.entries.toList(), key = { it.key }) { item ->
+                AppNavItem(item = item, selected = item == selected, onClick = { onSelect(item) })
+            }
+        }
+        Text(
+            text = "همه‌چیز روی همین دستگاه می‌ماند",
+            color = AppMuted.copy(alpha = 0.8f),
+            fontSize = 10.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun AppNavItem(item: ArchiveSection, selected: Boolean, onClick: () -> Unit) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(targetValue = if (focused) 1.035f else 1f, label = "navItemScale")
+    val shape = RoundedCornerShape(12.dp)
+    val contentColor = when {
+        selected -> AppAccent
+        focused -> AppText
+        else -> AppMuted
+    }
+    val background = when {
+        selected -> Brush.horizontalGradient(listOf(AppAccent.copy(alpha = 0.2f), AppAccentBlue.copy(alpha = 0.06f)))
+        focused -> Brush.horizontalGradient(listOf(AppSurfaceRaised, AppSurface.copy(alpha = 0.8f)))
+        else -> Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(background, shape)
+            .border(
+                width = if (focused) 2.dp else 0.dp,
+                color = if (focused) AppAccent else Color.Transparent,
+                shape = shape
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Tab,
+                onClick = onClick
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(18.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(AppAccent)
+            )
+        }
+        NavGlyph(kind = item.glyph, color = contentColor, size = 18.dp)
+        Text(
+            text = item.label,
+            color = contentColor,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun AppTopBar(
+    title: String,
+    subtitle: String,
+    pendingCount: Int,
+    scanning: Boolean,
+    actions: @Composable RowScope.() -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(AppSurface.copy(alpha = 0.9f))
+            .border(1.dp, AppBorder.copy(alpha = 0.75f), RoundedCornerShape(20.dp))
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                color = AppText,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                color = AppMuted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (scanning || pendingCount > 0) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .padding(top = 5.dp)
+                        .width(200.dp)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(50)),
+                    color = AppAccent,
+                    trackColor = AppBorder
+                )
+            }
+        }
+        if (pendingCount > 0) {
+            StatusPill(text = "در صف: $pendingCount", dotColor = AppGold)
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            content = actions
+        )
+    }
+}
+
+@Composable
+private fun GalleryLoadingState() {
+    val transition = rememberInfiniteTransition(label = "galleryLoading")
+    val pulse by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(animation = tween(900), repeatMode = RepeatMode.Reverse),
+        label = "pulse"
+    )
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CircularProgressIndicator(color = AppAccent, strokeWidth = 3.dp, modifier = Modifier.size(22.dp))
+            Text("در حال آماده‌سازی آرشیو…", color = AppText, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        }
+        repeat(2) { block ->
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier
+                        .width(150.dp)
+                        .height(20.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(AppSurfaceRaised.copy(alpha = pulse))
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    repeat(4) { index ->
+                        val tint = if ((block + index) % 2 == 0) AppSurfaceRaised else AppSurface
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(116.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(tint.copy(alpha = pulse))
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryErrorState(
+    message: String,
+    onRetry: () -> Unit,
+    focusRequester: FocusRequester? = null
+) {
+    AppCard(modifier = Modifier.fillMaxSize(), shape = RoundedCornerShape(24.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(AppDanger.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("!", color = AppDanger, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(14.dp))
+            Text("بارگذاری آرشیو انجام نشد", color = AppText, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = message.ifBlank { "خطای نامشخص در خواندن پایگاه داده" },
+                color = AppMuted,
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(16.dp))
+            TvButton(text = "تلاش دوباره", onClick = onRetry, focusRequester = focusRequester)
+        }
+    }
+}
+
+@Composable
+private fun GalleryOnboardingState(
+    canReadMedia: Boolean,
+    canReadMediaLocation: Boolean,
+    counts: ArchiveCounts,
+    scanning: Boolean,
+    onRequestPermission: () -> Unit,
+    onChooseFolder: () -> Unit,
+    onStartIndexing: () -> Unit,
+    onRefresh: () -> Unit,
+    focusRequester: FocusRequester? = null
+) {
+    AppCard(
+        modifier = Modifier.fillMaxSize(),
+        shape = RoundedCornerShape(24.dp),
+        background = Brush.linearGradient(listOf(AppSurface, AppBackgroundAlt))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 28.dp, vertical = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Brush.linearGradient(listOf(AppAccent, AppAccentBlue))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_archive),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(AppBackground),
+                        modifier = Modifier.size(36.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("آرشیو رسانه‌هایت را زنده کن", color = AppText, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "عکس‌ها و ویدیوهای دستگاه و USB را محلی و خصوصی مرتب کن؛ تحلیل چهره، جست‌وجو و صحنه‌های ویدیو خودکار انجام می‌شود.",
+                        color = AppMuted,
+                        fontSize = 14.sp,
+                        lineHeight = 21.sp
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FeaturePill(text = "چهره‌ها و افراد", dotColor = AppAccent, modifier = Modifier.weight(1f))
+                FeaturePill(text = "جست‌وجوی هوشمند", dotColor = AppAccentBlue, modifier = Modifier.weight(1f))
+                FeaturePill(text = "صحنه‌های ویدیو", dotColor = AppGold, modifier = Modifier.weight(1f))
+                FeaturePill(text = "پشتیبان USB", dotColor = AppAccent, modifier = Modifier.weight(1f))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OnboardingStep(
+                    modifier = Modifier.weight(1f),
+                    number = "۱",
+                    title = if (canReadMedia) "دسترسی آماده است" else "اجازهٔ دسترسی",
+                    body = if (canReadMedia) {
+                        "دسترسی به رسانه‌ها فعال است؛ می‌توانی همین حالا فهرست‌سازی را شروع کنی."
+                    } else {
+                        "به عکس‌ها و ویدیوها اجازه بده یا پوشهٔ USB را انتخاب کن."
+                    }
+                )
+                OnboardingStep(
+                    modifier = Modifier.weight(1f),
+                    number = "۲",
+                    title = "اسکن خودکار",
+                    body = "فهرست‌سازی و تحلیل چهره و برچسب در پس‌زمینه ادامه پیدا می‌کند."
+                )
+                OnboardingStep(
+                    modifier = Modifier.weight(1f),
+                    number = "۳",
+                    title = "مرور و جست‌وجو",
+                    body = "در خط زمانی، مجموعه‌ها، افراد، مکان‌ها و صحنه‌های ویدیو بگرد."
+                )
+            }
+            if (counts.media > 0) {
+                Text(
+                    text = "${counts.media} رسانه پیدا شده؛ نمایش در جریان است…",
+                    color = AppAccent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                when {
+                    !canReadMedia -> TvButton(
+                        text = "اجازهٔ دسترسی به رسانه‌ها",
+                        onClick = onRequestPermission,
+                        focusRequester = focusRequester
+                    )
+                    else -> TvButton(
+                        text = if (scanning || counts.pendingScan > 0) "ادامهٔ فهرست‌سازی آرشیو" else "شروع فهرست‌سازی آرشیو",
+                        onClick = onStartIndexing,
+                        focusRequester = focusRequester
+                    )
+                }
+                TvButton(
+                    text = "افزودن پوشه یا USB",
+                    onClick = onChooseFolder,
+                    style = TvButtonStyle.Secondary
+                )
+                TvButton(
+                    text = "بازخوانی",
+                    onClick = onRefresh,
+                    style = TvButtonStyle.Ghost
+                )
+            }
+            if (!canReadMedia && !canReadMediaLocation) {
+                Text(
+                    text = "نمایش مکان عکس‌ها پس از فعال‌کردن اجازهٔ مکان رسانه‌ها در دسترس می‌شود.",
+                    color = AppMuted,
+                    fontSize = 12.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeaturePill(text: String, dotColor: Color, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(AppBackgroundAlt.copy(alpha = 0.65f))
+            .border(1.dp, AppBorder.copy(alpha = 0.8f), RoundedCornerShape(50))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Text(
+            text = text,
+            color = AppText,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun OnboardingStep(modifier: Modifier = Modifier, number: String, title: String, body: String) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(AppBackgroundAlt.copy(alpha = 0.6f))
+            .border(1.dp, AppBorder.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(AppAccent.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(number, color = AppAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            Text(
+                text = title,
+                color = AppText,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Paper
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = if (canReadMedia || counts.pendingScan > 0) {
-                    "پوشه‌ای انتخاب کن یا فهرست‌سازی را شروع کن؛ تحلیل در پس‌زمینه ادامه پیدا می‌کند."
-                } else {
-                    "برای دیدن رسانه‌های دستگاه، اجازه بده یا پوشهٔ عکس‌های روی USB را انتخاب کن."
-                },
-                color = Muted,
-                fontSize = 18.sp
-            )
+        }
+        Text(text = body, color = AppMuted, fontSize = 12.sp, lineHeight = 18.sp)
+    }
+}
+
+@Composable
+private fun SectionLoadingState(message: String) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        CircularProgressIndicator(color = AppAccent, strokeWidth = 3.dp, modifier = Modifier.size(30.dp))
+        Spacer(Modifier.height(12.dp))
+        Text(message, color = AppMuted, fontSize = 16.sp)
+    }
+}
+
+@Composable
+private fun EmptySectionState(title: String, message: String) {
+    AppCard(modifier = Modifier.fillMaxSize(), shape = RoundedCornerShape(24.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(AppAccentBlue.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                NavGlyph(kind = NavGlyphKind.Gallery, color = AppAccentBlue, size = 26.dp)
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(title, color = AppText, fontSize = 21.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(6.dp))
+            Text(message, color = AppMuted, fontSize = 14.sp, textAlign = TextAlign.Center)
         }
     }
 }
@@ -1181,30 +1425,88 @@ private fun EmptyArchive(canReadMedia: Boolean, counts: ArchiveCounts) {
 @Composable
 private fun CollectionsView(
     collections: List<ArchiveCollection>,
-    onSelect: (ArchiveCollection) -> Unit
+    onSelect: (ArchiveCollection) -> Unit,
+    onCreate: () -> Unit,
+    focusRequester: FocusRequester? = null
 ) {
     if (collections.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("برای ساخت مجموعه، «مجموعهٔ جدید» را انتخاب کن.", color = Muted, fontSize = 22.sp)
+        AppCard(modifier = Modifier.fillMaxSize(), shape = RoundedCornerShape(24.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(AppAccent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    NavGlyph(kind = NavGlyphKind.Collections, color = AppAccent, size = 30.dp)
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("هنوز مجموعه‌ای نساخته‌ای", color = AppText, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "مجموعه‌ها آلبوم‌های شخصی تو هستند؛ از جزئیات هر عکس یا ویدیو آن را به یک مجموعه اضافه کن.",
+                    color = AppMuted,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(16.dp))
+                TvButton(text = "ساخت مجموعهٔ جدید", onClick = onCreate, focusRequester = focusRequester)
+            }
         }
         return
     }
 
     LazyVerticalGrid(
-        columns = GridCells.Fixed(4),
-        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        columns = GridCells.Adaptive(minSize = 190.dp),
+        contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        items(collections, key = { it.id }) { collection ->
-            FocusCard(onClick = { onSelect(collection) }, modifier = Modifier.fillMaxWidth()) {
+        itemsIndexed(collections, key = { _, collection -> collection.id }) { index, collection ->
+            FocusCard(
+                onClick = { onSelect(collection) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(132.dp)
+                    .then(
+                        if (index == 0 && focusRequester != null) Modifier.focusRequester(focusRequester)
+                        else Modifier
+                    )
+            ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(collection.name, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${collection.itemCount} فایل", color = Muted, fontSize = 17.sp)
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AppAccentBlue.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        NavGlyph(kind = NavGlyphKind.Collections, color = AppAccentBlue, size = 22.dp)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = collection.name,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text("${collection.itemCount} فایل", color = AppMuted, fontSize = 13.sp)
+                    }
                 }
             }
         }
@@ -1217,9 +1519,11 @@ private fun MediaTimeline(
     hasMore: Boolean,
     listKey: Long?,
     onLoadMore: suspend () -> Unit,
-    onOpen: (MediaEntry) -> Unit
+    onOpen: (MediaEntry) -> Unit,
+    firstItemFocusRequester: FocusRequester? = null
 ) {
     val listState = rememberLazyListState()
+    val firstRowKey = timelineItems.firstOrNull { it is MediaTimelineItem.Row }?.key
     LaunchedEffect(listKey) { listState.scrollToItem(0) }
     LaunchedEffect(listState, hasMore, listKey) {
         if (!hasMore) return@LaunchedEffect
@@ -1228,31 +1532,57 @@ private fun MediaTimeline(
             val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
             lastVisible to layout.totalItemsCount
         }.filter { (lastVisible, totalItems) ->
-            totalItems > 0 && lastVisible >= totalItems - 8
+            totalItems > 0 && lastVisible >= totalItems - 6
         }.collect { onLoadMore() }
     }
 
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         items(timelineItems, key = { it.key }) { item ->
             when (item) {
-                is MediaTimelineItem.MonthHeader -> Text(
-                    text = item.label,
-                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
-                    color = Paper,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                is MediaTimelineItem.Row -> Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                is MediaTimelineItem.MonthHeader -> Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    item.entries.forEach { entry ->
-                        MediaCard(entry = entry, onClick = { onOpen(entry) })
+                    Box(
+                        modifier = Modifier
+                            .width(4.dp)
+                            .height(20.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(AppAccent)
+                    )
+                    Text(
+                        text = item.label,
+                        color = AppText,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(1.dp)
+                            .background(AppBorder.copy(alpha = 0.8f))
+                    )
+                }
+                is MediaTimelineItem.Row -> LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp)
+                ) {
+                    itemsIndexed(item.entries, key = { _, entry -> entry.uri }) { index, entry ->
+                        MediaCard(
+                            entry = entry,
+                            onClick = { onOpen(entry) },
+                            focusRequester = if (item.key == firstRowKey && index == 0) firstItemFocusRequester else null
+                        )
                     }
                 }
             }
@@ -1261,32 +1591,87 @@ private fun MediaTimeline(
 }
 
 @Composable
-private fun MediaCard(entry: MediaEntry, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
+private fun MediaCard(
+    entry: MediaEntry,
+    onClick: () -> Unit,
+    focusRequester: FocusRequester? = null
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(targetValue = if (focused) 1.055f else 1f, label = "mediaCardScale")
+    val shape = RoundedCornerShape(16.dp)
     Box(
         modifier = Modifier
             .width(188.dp)
-            .height(122.dp)
-            .onFocusChanged { focused = it.isFocused }
+            .height(120.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .clip(shape)
+            .background(AppSurfaceRaised, shape)
             .border(
-                width = if (focused) 3.dp else 0.dp,
-                color = if (focused) Mint else Color.Transparent
+                width = if (focused) 3.dp else 1.dp,
+                color = if (focused) AppAccent else AppBorder.copy(alpha = 0.85f),
+                shape = shape
             )
-            .clickable { onClick() }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            )
     ) {
         MediaThumbnail(entry = entry, modifier = Modifier.fillMaxSize())
-        if (entry.isVideo) {
-            Surface(
-                color = Ink.copy(alpha = 0.82f),
-                shape = RoundedCornerShape(6.dp),
-                modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
-            ) {
-                Text(
-                    text = if (entry.durationMs > 0) "ویدیو · ${formatDuration(entry.durationMs)}" else "ویدیو",
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    color = Paper,
-                    fontSize = 12.sp
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(42.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color(0xCC02060D))
+                    )
                 )
+        )
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (entry.isVideo) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Color(0xCC0B1220))
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (entry.durationMs > 0) formatDuration(entry.durationMs) else "ویدیو",
+                        color = AppText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            if (entry.faceCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Color(0xCC0B1220))
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "${entry.faceCount} چهره",
+                        color = AppAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
     }
@@ -1298,14 +1683,28 @@ private fun FocusCard(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    var focused by remember { mutableStateOf(false) }
-    Card(
-        onClick = onClick,
-        modifier = modifier.onFocusChanged { focused = it.isFocused },
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Panel),
-        border = if (focused) BorderStroke(3.dp, Mint) else BorderStroke(1.dp, Color(0xFFD1D1D6)),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (focused) 7.dp else 1.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(targetValue = if (focused) 1.03f else 1f, label = "focusCardScale")
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(AppSurface, AppSurfaceAlt)), shape)
+            .border(
+                width = if (focused) 2.5.dp else 1.dp,
+                color = if (focused) AppAccent else AppBorder,
+                shape = shape
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
     ) {
         content()
     }

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -63,13 +64,34 @@ class MainActivity : ComponentActivity() {
             SmartArchiveTheme {
                 val context = LocalContext.current
                 val state by viewModel.state.collectAsState()
+                var permissionDenied by remember { mutableStateOf(false) }
+                val openAppSettings = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                        )
+                    }
+                    Unit
+                }
                 val mediaPermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions()
                 ) { grants ->
-                    if (grants.any { (permission, granted) ->
-                            granted && permission != Manifest.permission.ACCESS_MEDIA_LOCATION
-                        }
-                    ) viewModel.startMediaStoreIndexing()
+                    val grantedRead = grants.any { (permission, granted) ->
+                        granted && permission != Manifest.permission.ACCESS_MEDIA_LOCATION
+                    }
+                    if (grantedRead) {
+                        permissionDenied = false
+                        viewModel.startMediaStoreIndexing()
+                    } else {
+                        permissionDenied = true
+                    }
+                }
+                fun requestMediaPermissions() {
+                    runCatching { mediaPermissionLauncher.launch(mediaPermissions()) }
+                        .onFailure { permissionDenied = true }
                 }
                 val folderLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.OpenDocumentTree()
@@ -157,11 +179,30 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = {
                                 offerMediaScan = false
                                 if (hasMediaReadPermission()) viewModel.startMediaStoreIndexing()
-                                else runCatching { mediaPermissionLauncher.launch(mediaPermissions()) }
-                                    .onFailure { Toast.makeText(context, "از تنظیمات دستگاه، دسترسی عکس و ویدیو را فعال کنید", Toast.LENGTH_LONG).show() }
+                                else requestMediaPermissions()
                             }) { Text("اسکن رسانه‌ها") }
                         },
                         dismissButton = { TextButton(onClick = { offerMediaScan = false }) { Text("لغو") } }
+                    )
+                }
+                if (permissionDenied) {
+                    AlertDialog(
+                        onDismissRequest = { permissionDenied = false },
+                        title = { Text("اجازهٔ دسترسی به رسانه‌ها داده نشد") },
+                        text = {
+                            Text(
+                                "برای دیدن عکس‌ها و ویدیوها، در تنظیمات دستگاه برای «آرشیو عکس» اجازهٔ دسترسی به عکس‌ها و ویدیوها را روشن کن. اگر دستگاهت انتخابگر پوشه ندارد، بعد از برگشتن دکمهٔ اسکن را بزن."
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                permissionDenied = false
+                                openAppSettings()
+                            }) { Text("تنظیمات برنامه") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { permissionDenied = false }) { Text("بستن") }
+                        }
                     )
                 }
                 fun launchTreePicker(launcher: ActivityResultLauncher<Uri?>) {
@@ -226,11 +267,13 @@ class MainActivity : ComponentActivity() {
                     state = state,
                     canReadMedia = hasMediaReadPermission(),
                     canReadMediaLocation = hasMediaLocationPermission(),
-                    onRequestMediaPermission = {
-                        mediaPermissionLauncher.launch(mediaPermissions())
-                    },
+                    onRequestMediaPermission = { requestMediaPermissions() },
                     onChooseFolder = { launchTreePicker(folderLauncher) },
-                    onStartIndexing = { viewModel.startMediaStoreIndexing() },
+                    onStartIndexing = {
+                        if (hasMediaReadPermission()) viewModel.startMediaStoreIndexing()
+                        else requestMediaPermissions()
+                    },
+                    onRefresh = { viewModel.refresh() },
                     onCreateCollection = viewModel::createCollection,
                     onAddToCollection = viewModel::addToCollection,
                     onLoadMoreMedia = viewModel::loadMoreMedia,
@@ -343,6 +386,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.invalidateDuplicateCleanupEligibility()
+        if (hasMediaReadPermission()) viewModel.startInitialMediaScanIfNeeded()
         if (hasResumedOnce) viewModel.refreshPeriodic()
         hasResumedOnce = true
     }
