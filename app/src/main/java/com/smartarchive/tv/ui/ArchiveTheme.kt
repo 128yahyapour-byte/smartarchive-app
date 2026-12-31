@@ -2,12 +2,13 @@ package com.smartarchive.tv.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Indication
-import androidx.compose.foundation.IndicationInstance
+import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -43,6 +44,9 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -59,6 +63,9 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import com.smartarchive.tv.R
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 
 // 2027-ready TV palette: deep cinematic navy, soft surfaces, electric teal accent and warm amber.
 internal val AppBackground = Color(0xFF060A11)
@@ -142,29 +149,61 @@ private val ArchiveColorScheme = darkColorScheme(
 )
 
 /** Strong, high-contrast D-pad focus ring applied to every clickable without a custom focus UI. */
-private object TvFocusIndication : Indication {
-    @Composable
-    override fun rememberUpdatedInstance(interactionSource: androidx.compose.foundation.interaction.InteractionSource): IndicationInstance {
-        val focused = interactionSource.collectIsFocusedAsState()
-        return remember { TvFocusIndicationInstance(focused) }
-    }
+private object TvFocusIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        TvFocusIndicationNode(interactionSource)
+
+    override fun equals(other: Any?): Boolean = other === this
+    override fun hashCode(): Int = System.identityHashCode(this)
 }
 
-private class TvFocusIndicationInstance(
-    private val focused: androidx.compose.runtime.State<Boolean>
-) : IndicationInstance {
-    override fun ContentDrawScope.drawIndication() {
+private class TvFocusIndicationNode(
+    private val interactionSource: InteractionSource
+) : Modifier.Node(), DrawModifierNode {
+    private var focused = false
+    private var interactionJob: Job? = null
+
+    override fun onAttach() {
+        interactionJob = coroutineScope.launch {
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is FocusInteraction.Focus -> {
+                        focused = true
+                        invalidateDraw()
+                    }
+                    is FocusInteraction.Unfocus -> {
+                        focused = false
+                        invalidateDraw()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onDetach() {
+        interactionJob?.cancel()
+        interactionJob = null
+    }
+
+    override fun onReset() {
+        focused = false
+        interactionJob?.cancel()
+        interactionJob = null
+    }
+
+    override fun ContentDrawScope.draw() {
         drawContent()
-        if (focused.value) {
+        if (focused) {
             val stroke = 3.dp.toPx()
+            val radius = CornerRadius(16.dp.toPx(), 16.dp.toPx())
             drawRoundRect(
                 color = AppAccent.copy(alpha = 0.35f),
-                cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
+                cornerRadius = radius,
                 style = Stroke(width = stroke * 2f)
             )
             drawRoundRect(
                 color = AppAccent,
-                cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
+                cornerRadius = radius,
                 style = Stroke(width = stroke)
             )
         }
