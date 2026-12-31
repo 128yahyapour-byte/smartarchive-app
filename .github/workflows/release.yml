@@ -17,6 +17,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
+      - name: Fetch ArcFace R100 model asset
+        run: |
+          set -euo pipefail
+          model=app/src/main/assets/models/arcface_r100_int8.tflite
+          mkdir -p "$(dirname "$model")"
+          if [ ! -s "$model" ]; then
+            curl -L --fail --retry 3 -o "$model" \
+              "https://huggingface.co/marcelohaps/face-recognition-bench-models/resolve/main/tflite/arcface_r100_int8.tflite"
+          fi
+          echo "e5cd4355da3a214dbaa81202422b4b12e08bba910cdea21c82cb00a1f38fa7d4  $model" | sha256sum -c -
       - run: gradle testReleaseUnitTest assembleRelease --no-daemon
       - name: Sign with private release key only
         env:
