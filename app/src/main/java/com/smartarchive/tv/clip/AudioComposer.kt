@@ -137,8 +137,9 @@ class AudioComposer(
     }
 
     private fun drain(encoder: MediaCodec, muxer: MediaMuxer, track: Int, info: MediaCodec.BufferInfo, blockMs: Long = 0L) {
+        var waitMs = blockMs
         while (true) {
-            val out = encoder.dequeueOutputBuffer(info, blockMs)
+            val out = encoder.dequeueOutputBuffer(info, waitMs)
             if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED || out == MediaCodec.INFO_TRY_AGAIN_LATER) return
             if (out < 0) return
             if (info.size > 0 && track >= 0) {
@@ -151,7 +152,7 @@ class AudioComposer(
             }
             encoder.releaseOutputBuffer(out, false)
             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
-            blockMs = 0L
+            waitMs = 0L
         }
     }
 
@@ -195,7 +196,7 @@ class AudioComposer(
             val mixed = (musicValue + videoValue).coerceIn(-1f, 1f)
             val value = (mixed * 32767f).toInt().coerceIn(-32768, 32767).toShort()
             buffer.putShort(value) // چپ
-            buffer.put(value)     // راست (کپی برای استریو)
+            buffer.putShort(value) // راست (کپی برای استریو)
         }
         buffer.flip()
         return buffer
