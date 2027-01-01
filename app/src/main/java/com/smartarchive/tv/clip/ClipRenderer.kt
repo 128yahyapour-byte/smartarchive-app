@@ -20,7 +20,6 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
-import com.smartarchive.tv.data.AudioAnalysis
 import com.smartarchive.tv.data.ClipConfig
 import com.smartarchive.tv.data.ClipCut
 import com.smartarchive.tv.data.ClipItem
@@ -300,9 +299,12 @@ class ClipRenderer(
                 val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = LinearGradient(
                         boundary - edge, 0f, boundary + edge, 0f,
-                        Color.argb(0, 255, 240, 200),
-                        Color.argb(190, 255, 240, 200),
-                        Color.argb(0, 255, 240, 200),
+                        intArrayOf(
+                            Color.argb(0, 255, 240, 200),
+                            Color.argb(190, 255, 240, 200),
+                            Color.argb(0, 255, 240, 200)
+                        ),
+                        floatArrayOf(0f, 0.5f, 1f),
                         Shader.TileMode.CLAMP
                     )
                 }
@@ -412,19 +414,19 @@ class ClipRenderer(
                 0f, 1.0f, 0.02f, 0f, 0f,
                 0f, 0.02f, 0.94f, 0f, 6f,
                 0f, 0f, 0f, 1f, 0f
-            )).apply { postConcat(ColorMatrix().apply { setToSaturation(1.14f) }) }
+            )).apply { postConcat(ColorMatrix().apply { setSaturation(1.14f) }) }
             ClipLook.WARM_FILM -> ColorMatrix(floatArrayOf(
                 1.07f, 0.03f, 0f, 0f, 14f,
                 0f, 1.0f, 0.02f, 0f, 6f,
                 0f, 0.02f, 0.92f, 0f, 0f,
                 0f, 0f, 0f, 1f, 0f
-            )).apply { postConcat(ColorMatrix().apply { setToSaturation(0.95f) }) }
+            )).apply { postConcat(ColorMatrix().apply { setSaturation(0.95f) }) }
             ClipLook.MONO -> ColorMatrix(floatArrayOf(
                 1.16f, 0f, 0f, 0f, -14f,
                 0f, 1.16f, 0f, 0f, -14f,
                 0f, 0f, 1.16f, 0f, -14f,
                 0f, 0f, 0f, 1f, 0f
-            )).apply { postConcat(ColorMatrix().apply { setToSaturation(0f) }) }
+            )).apply { postConcat(ColorMatrix().apply { setSaturation(0f) }) }
             ClipLook.NONE -> ColorMatrix()
         }
         if (intensity >= 0.99f) return target

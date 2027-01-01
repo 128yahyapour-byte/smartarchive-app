@@ -278,7 +278,7 @@ private class PcmStreamSource(
         var index = 0
         while (index < out.size) {
             var sourceTime = targetUs + index * 1_000_000L / sampleRate
-            if (songDurationUs > 0 && sourceTime >= songDurationUs) {
+            if (durationUs > 0 && sourceTime >= durationUs) {
                 // آهنگ تمام شد: از ابتدا تکرار کن
                 restartAt(0L)
                 sourceTime = 0L
@@ -440,9 +440,6 @@ private class PcmStreamSource(
         return result
     }
 
-    private var contextRef: Context? = null
-    private var uriRef: Uri? = null
-
     private fun closeDecoder() {
         runCatching { decoder?.stop() }
         runCatching { decoder?.release() }
@@ -454,15 +451,5 @@ private class PcmStreamSource(
     override fun close() {
         closeDecoder()
         queue.clear()
-    }
-
-    companion object {
-        /** نمونه‌سازی با نگه‌داشتن ارجاع برای پرش/تکرار. */
-        operator fun invoke(context: Context, uri: Uri): PcmStreamSource {
-            val source = PcmStreamSource(context, uri)
-            source.contextRef = context.applicationContext
-            source.uriRef = uri
-            return source
-        }
     }
 }

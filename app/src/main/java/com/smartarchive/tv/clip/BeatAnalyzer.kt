@@ -317,6 +317,10 @@ object BeatAnalyzer {
     private class PcmReader private constructor(
         val samples: FloatArray
     ) {
+        /** شمار پنجره‌های کامل FFT که از نمونه‌ها ساخته می‌شود. */
+        val frames: Int
+            get() = if (samples.size < FFT_SIZE) 0 else (samples.size - FFT_SIZE) / HOP_SIZE + 1
+
         companion object {
             fun read(context: Context, uri: Uri, targetRate: Int): PcmReader {
                 val extractor = MediaExtractor()

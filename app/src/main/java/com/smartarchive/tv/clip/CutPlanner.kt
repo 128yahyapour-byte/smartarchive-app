@@ -1,6 +1,5 @@
 package com.smartarchive.tv.clip
 
-import com.smartarchive.tv.data.AudioAnalysis
 import com.smartarchive.tv.data.ClipConfig
 import com.smartarchive.tv.data.ClipCut
 import com.smartarchive.tv.data.ClipItem
