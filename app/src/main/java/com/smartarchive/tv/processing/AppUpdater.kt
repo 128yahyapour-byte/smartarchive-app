@@ -65,9 +65,8 @@ object AppUpdater {
     fun checkForUpdate(context: Context, updateUrl: String): CheckResult {
         val primary = runCatching { readManifest(context, updateUrl) }.getOrNull()
         if (updateUrl != DEFAULT_UPDATE_URL && primary != null) return primary
-        // اگر دامنه خودش نسخهٔ جدیدتر را اعلام کرده، همان را بده؛ سراغ رلهٔ پشتیبان (که ممکن
-        // است در ایران کند یا مسدود باشد) فقط وقتی می‌رویم که دامنه به‌روز اعلام کند.
-        if (primary != null && !primary.upToDate) return primary
+        // هم دامنه و هم رلهٔ GitHub بررسی می‌شوند و تازه‌ترین نسخه انتخاب می‌شود تا
+        // اگر یکی از منابع هنوز به‌روز نشده باشد، نسخهٔ قدیمی‌تر پیشنهاد نشود.
         val backup = runCatching { readManifest(context, FALLBACK_UPDATE_URL) }.getOrNull()
         return listOfNotNull(primary, backup).maxByOrNull { it.versionCode }
             ?: throw IOException("دریافت اطلاعات معتبر نسخه از سرور انجام نشد")

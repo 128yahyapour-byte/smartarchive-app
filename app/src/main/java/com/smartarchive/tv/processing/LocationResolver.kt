@@ -144,7 +144,7 @@ object LocationResolver {
             requestMethod = "GET"
             connectTimeout = 5_000
             readTimeout = 6_000
-            setRequestProperty("User-Agent", "SmartArchiveTV/0.5.1 (https://128y.ir)")
+            setRequestProperty("User-Agent", "SmartArchiveTV/0.5.2 (https://128y.ir)")
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Accept-Language", "fa")
         }
