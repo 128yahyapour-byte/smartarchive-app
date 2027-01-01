@@ -393,23 +393,6 @@ fun ArchiveScreen(
         )
     }
 
-    fun startAutoClipForPerson(personId: Long) {
-        clipViewModel.autoClipFromSource(
-            ClipSource.search(SearchCriteria(personId = personId))
-        )
-        selectSection(ArchiveSection.Clip)
-    }
-
-    fun startAutoClipForMemories(year: Int) {
-        clipViewModel.autoClipFromSource(ClipSource.memories(year))
-        selectSection(ArchiveSection.Clip)
-    }
-
-    fun openClipFromSearch() {
-        clipViewModel.useSource(ClipSource.search(state.searchCriteria))
-        selectSection(ArchiveSection.Clip)
-    }
-
     fun navigateToSection(target: String) {
         selectSection(ArchiveSection.fromKey(target))
     }
