@@ -62,15 +62,26 @@ object AppUpdater {
         ""
     }
 
-    fun checkForUpdate(context: Context, updateUrl: String): CheckResult {
+    /**
+     * همهٔ منابع معتبر نسخه را برمی‌گرداند (تازه‌ترین اول) تا اگر دانلود از یک منبع
+     * انجام نشد، منبع بعدی امتحان شود. آدرس سفارشیِ تنظیمات اگر معتبر باشد به‌تنهایی
+     * قابل‌اعتماد است و با منبع پشتیبان ترکیب نمی‌شود.
+     */
+    fun updateCandidates(context: Context, updateUrl: String): List<CheckResult> {
         val primary = runCatching { readManifest(context, updateUrl) }.getOrNull()
-        if (updateUrl != DEFAULT_UPDATE_URL && primary != null) return primary
-        // هم دامنه و هم رلهٔ GitHub بررسی می‌شوند و تازه‌ترین نسخه انتخاب می‌شود تا
-        // اگر یکی از منابع هنوز به‌روز نشده باشد، نسخهٔ قدیمی‌تر پیشنهاد نشود.
-        val backup = runCatching { readManifest(context, FALLBACK_UPDATE_URL) }.getOrNull()
-        return listOfNotNull(primary, backup).maxByOrNull { it.versionCode }
-            ?: throw IOException("دریافت اطلاعات معتبر نسخه از سرور انجام نشد")
+        val fallback = if (updateUrl != DEFAULT_UPDATE_URL && primary != null) {
+            null
+        } else {
+            runCatching { readManifest(context, FALLBACK_UPDATE_URL) }.getOrNull()
+        }
+        return listOfNotNull(primary, fallback)
+            .distinctBy { it.versionCode }
+            .sortedByDescending { it.versionCode }
     }
+
+    fun checkForUpdate(context: Context, updateUrl: String): CheckResult =
+        updateCandidates(context, updateUrl).maxByOrNull { it.versionCode }
+            ?: throw IOException("دریافت اطلاعات معتبر نسخه از سرور انجام نشد")
 
     private fun readManifest(context: Context, updateUrl: String): CheckResult {
         val json = fetchText(updateUrl) ?: throw IOException("سرور در دسترس نیست")
@@ -109,44 +120,42 @@ object AppUpdater {
         onProgress: (Int) -> Unit
     ): File {
         require(urls.isNotEmpty()) { "آدرس فایل نصبی خالی است" }
-        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val dir = File(context.cacheDir, "updates")
+        val partsDir = File(dir, "parts-$versionCode")
+        partsDir.deleteRecursively()
+        partsDir.mkdirs()
         val target = File(dir, "smartarchive-$versionCode.apk")
         val digest = MessageDigest.getInstance("SHA-256")
-        var copied = 0L
-        var expected = 0L
         try {
-            FileOutputStream(target).use { output ->
-                urls.forEachIndexed { index, url ->
-                    val connection = URL(url).openConnection() as HttpURLConnection
-                    connection.connectTimeout = 15_000
-                    connection.readTimeout = 60_000
-                    connection.instanceFollowRedirects = true
+            // هر بخش در فایل خودش ذخیره می‌شود تا اگر وسط دانلود قطع شد، همان بخش
+            // (نه کل فایل) از نو گرفته شود. هر بخش تا ۳ بار تلاش می‌شود.
+            val partFiles = urls.mapIndexed { index, url ->
+                val partFile = File(partsDir, "part-$index")
+                var lastError: IOException? = null
+                for (attempt in 1..3) {
                     try {
-                        if (connection.responseCode !in 200..299) {
-                            throw IOException(
-                                "دانلود نسخهٔ جدید انجام نشد (کد ${connection.responseCode})"
-                            )
-                        }
-                        val total = connection.contentLengthLong
-                        expected = total
-                        copied = 0L
-                        connection.inputStream.use { input ->
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read <= 0) break
-                                output.write(buffer, 0, read)
-                                digest.update(buffer, 0, read)
-                                copied += read
-                                if (expected > 0) {
-                                    onProgress(((index * 100L + copied * 100 / expected) / urls.size).toInt().coerceIn(0, 99))
-                                }
-                            }
-                        }
-                    } finally {
-                        connection.disconnect()
+                        downloadToFile(url, partFile, urls.size, index, onProgress, attempt > 1)
+                        lastError = null
+                        break
+                    } catch (error: IOException) {
+                        lastError = error
+                        partFile.delete()
                     }
-                    if (expected <= 0) onProgress(((index + 1) * 100) / urls.size)
+                }
+                lastError?.let { throw it }
+                partFile
+            }
+            FileOutputStream(target).use { output ->
+                partFiles.forEach { part ->
+                    part.inputStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                        }
+                    }
                 }
                 output.flush()
             }
@@ -159,6 +168,51 @@ object AppUpdater {
         } catch (error: Exception) {
             target.delete()
             throw error
+        } finally {
+            partsDir.deleteRecursively()
+        }
+    }
+
+    private fun downloadToFile(
+        url: String,
+        target: File,
+        totalUrls: Int,
+        partIndex: Int,
+        onProgress: (Int) -> Unit,
+        isRetry: Boolean
+    ) {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 60_000
+        connection.instanceFollowRedirects = true
+        try {
+            if (connection.responseCode !in 200..299) {
+                throw IOException(
+                    "دانلود بخش ${partIndex + 1} از ${totalUrls} انجام نشد (کد ${connection.responseCode})"
+                )
+            }
+            val total = connection.contentLengthLong
+            var copied = 0L
+            connection.inputStream.use { input ->
+                FileOutputStream(target).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        copied += read
+                        if (total > 0) {
+                            onProgress(((partIndex * 100L + copied * 100 / total) / totalUrls).toInt().coerceIn(0, 99))
+                        }
+                    }
+                }
+            }
+            if (total > 0 && copied != total) {
+                throw IOException("دریافت بخش ${partIndex + 1} ناقص ماند؛ دوباره تلاش می‌شود")
+            }
+            if (total <= 0) onProgress(((partIndex + 1) * 100) / totalUrls)
+        } finally {
+            connection.disconnect()
         }
     }
 

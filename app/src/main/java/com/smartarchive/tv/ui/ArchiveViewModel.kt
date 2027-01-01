@@ -1195,18 +1195,43 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             _state.value = _state.value.copy(updatePhase = "downloading", updateProgress = 0)
             try {
                 val url = AppUpdater.storedUpdateUrl(getApplication())
-                val result = AppUpdater.checkForUpdate(getApplication(), url)
-                if (result.upToDate || result.versionName != _state.value.updateVersionName) {
-                    throw java.io.IOException("نسخهٔ سرور تغییر کرد؛ دوباره بررسی کنید")
+                val current = AppUpdater.currentVersionCode(getApplication())
+                // همهٔ منابع (دامنهٔ اصلی و رلهٔ GitHub) به‌ترتیب تازگی امتحان می‌شوند؛
+                // اگر دانلود از یکی شکست خورد، منبع بعدی جایگزین می‌شود.
+                val candidates = AppUpdater.updateCandidates(getApplication(), url)
+                    .filter { it.versionCode > current }
+                if (candidates.isEmpty()) {
+                    throw java.io.IOException("نسخهٔ جدیدی روی سرور پیدا نشد؛ بعداً تلاش کنید")
                 }
-                val downloadUrls = result.partUrls.ifEmpty { listOf(result.apkUrl) }
-                val apk = AppUpdater.downloadApk(
-                    getApplication(),
-                    downloadUrls,
-                    result.sha256,
-                    result.versionCode
-                ) { percent ->
-                    _state.value = _state.value.copy(updateProgress = percent)
+                val totalSources = candidates.size
+                var chosen: AppUpdater.CheckResult? = null
+                var apkFile: java.io.File? = null
+                var lastError: Exception? = null
+                for ((index, candidate) in candidates.withIndex()) {
+                    val downloadUrls = candidate.partUrls.ifEmpty { listOf(candidate.apkUrl) }
+                    try {
+                        apkFile = AppUpdater.downloadApk(
+                            getApplication(),
+                            downloadUrls,
+                            candidate.sha256,
+                            candidate.versionCode
+                        ) { percent ->
+                            _state.value = _state.value.copy(
+                                updateProgress = ((index * 100 + percent) / totalSources).coerceIn(0, 100)
+                            )
+                        }
+                        chosen = candidate
+                        break
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        lastError = error
+                    }
+                }
+                val apk = apkFile
+                val result = chosen
+                if (apk == null || result == null) {
+                    throw (lastError ?: java.io.IOException("دانلود نسخهٔ جدید انجام نشد"))
                 }
                 _state.value = _state.value.copy(
                     updatePhase = "downloaded",
