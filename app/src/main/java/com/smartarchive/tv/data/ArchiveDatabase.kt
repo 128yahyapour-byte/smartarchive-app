@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -13,7 +14,7 @@ import java.util.GregorianCalendar
 import java.util.Locale
 import kotlin.math.sqrt
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 20) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 21) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -155,6 +156,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         createAutoBackupTables(db)
         createCameraTables(db)
         createPerformanceIndexes(db)
+        createClipTables(db)
+        createSavedSearchTables(db)
         db.execSQL("PRAGMA foreign_keys=ON")
     }
 
@@ -181,6 +184,260 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         if (oldVersion < 18) createCameraTables(db)
         if (oldVersion < 19) createPerformanceIndexes(db)
         if (oldVersion < 20) upgradePlaceDetails(db)
+        if (oldVersion < 21) {
+            createClipTables(db)
+            createSavedSearchTables(db)
+        }
+    }
+
+    private fun createClipTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS clip_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_ms INTEGER NOT NULL,
+                config_json TEXT NOT NULL,
+                items_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'draft',
+                progress INTEGER NOT NULL DEFAULT 0,
+                phase TEXT NOT NULL DEFAULT '',
+                output_uri TEXT NOT NULL DEFAULT '',
+                output_name TEXT NOT NULL DEFAULT '',
+                output_size INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                item_count INTEGER NOT NULL DEFAULT 0,
+                error TEXT NOT NULL DEFAULT '',
+                updated_ms INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS clip_jobs_created_idx ON clip_jobs(id DESC)")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS beat_cache (
+                audio_key TEXT PRIMARY KEY NOT NULL,
+                analysis_json TEXT NOT NULL,
+                created_ms INTEGER NOT NULL
+            )"""
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS clip_draft (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                config_json TEXT NOT NULL,
+                items_json TEXT NOT NULL DEFAULT '[]',
+                updated_ms INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
+    }
+
+    private fun createSavedSearchTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS saved_searches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                criteria_json TEXT NOT NULL,
+                created_ms INTEGER NOT NULL
+            )"""
+        )
+    }
+
+    // ---------- جست‌وجوهای ذخیره‌شده ----------
+
+    fun savedSearches(): List<SavedSearch> = readableDatabase.rawQuery(
+        "SELECT id, name, criteria_json, created_ms FROM saved_searches ORDER BY created_ms DESC LIMIT 60",
+        null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                SavedSearch(
+                    id = cursor.getLong(0),
+                    name = cursor.getString(1),
+                    criteria = criteriaFromJson(cursor.getString(2)),
+                    createdMs = cursor.getLong(3)
+                ).let(::add)
+            }
+        }
+    }
+
+    fun createSavedSearch(name: String, criteria: SearchCriteria) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        writableDatabase.insert(
+            "saved_searches",
+            null,
+            ContentValues().apply {
+                put("name", trimmed)
+                put("criteria_json", criteriaToJson(criteria))
+                put("created_ms", System.currentTimeMillis())
+            }
+        )
+    }
+
+    fun deleteSavedSearch(id: Long) {
+        writableDatabase.delete("saved_searches", "id=?", arrayOf(id.toString()))
+    }
+
+    private fun criteriaToJson(criteria: SearchCriteria): String = JSONObject().apply {
+        put("query", criteria.query)
+        criteria.personId?.let { put("personId", it) }
+        criteria.label?.let { put("label", it) }
+        put("dateKey", criteria.dateKey)
+        criteria.dateFrom?.let { put("dateFrom", it) }
+        criteria.dateUntil?.let { put("dateUntil", it) }
+        put("mediaType", criteria.mediaType)
+    }.toString()
+
+    private fun criteriaFromJson(text: String): SearchCriteria = try {
+        val root = JSONObject(text)
+        SearchCriteria(
+            query = root.optString("query"),
+            personId = root.optLong("personId", -1L).takeIf { it >= 0 },
+            label = root.optString("label").takeIf { it.isNotBlank() },
+            dateKey = root.optString("dateKey", "all"),
+            dateFrom = root.optLong("dateFrom", -1L).takeIf { it >= 0 },
+            dateUntil = root.optLong("dateUntil", -1L).takeIf { it >= 0 },
+            mediaType = root.optString("mediaType", "all")
+        )
+    } catch (_: Exception) {
+        SearchCriteria()
+    }
+
+    // ---------- کلیپ: کارها، پیش‌نویس، کش ضربان ----------
+
+    fun createClipJob(configJson: String, itemsJson: String, itemCount: Int): Long =
+        writableDatabase.insert(
+            "clip_jobs",
+            null,
+            ContentValues().apply {
+                put("created_ms", System.currentTimeMillis())
+                put("config_json", configJson)
+                put("items_json", itemsJson)
+                put("status", "queued")
+                put("item_count", itemCount)
+                put("updated_ms", System.currentTimeMillis())
+            }
+        )
+
+    fun clipJobs(limit: Int = 20): List<ClipJobRow> = readableDatabase.rawQuery(
+        """SELECT id, created_ms, status, progress, phase, output_name, output_size, duration_ms, error, item_count
+            FROM clip_jobs ORDER BY id DESC LIMIT ?""",
+        arrayOf(limit.toString())
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(
+                    ClipJobRow(
+                        id = cursor.getLong(0),
+                        createdMs = cursor.getLong(1),
+                        status = cursor.getString(2),
+                        progress = cursor.getInt(3),
+                        phase = cursor.getString(4),
+                        outputName = cursor.getString(5),
+                        outputSizeBytes = cursor.getLong(6),
+                        durationMs = cursor.getLong(7),
+                        error = cursor.getString(8),
+                        itemCount = cursor.getInt(9)
+                    )
+                )
+            }
+        }
+    }
+
+    fun updateClipJobProgress(jobId: Long, progress: Int, phase: String) {
+        writableDatabase.update(
+            "clip_jobs",
+            ContentValues().apply {
+                put("progress", progress.coerceIn(0, 100))
+                put("phase", phase.take(60))
+                put("updated_ms", System.currentTimeMillis())
+            },
+            "id=?",
+            arrayOf(jobId.toString())
+        )
+    }
+
+    fun finishClipJob(
+        jobId: Long,
+        status: String,
+        outputUri: String,
+        outputName: String,
+        outputSizeBytes: Long,
+        durationMs: Long,
+        error: String
+    ) {
+        writableDatabase.update(
+            "clip_jobs",
+            ContentValues().apply {
+                put("status", status)
+                put("output_uri", outputUri)
+                put("output_name", outputName)
+                put("output_size", outputSizeBytes)
+                put("duration_ms", durationMs)
+                put("error", error.take(400))
+                put("updated_ms", System.currentTimeMillis())
+            },
+            "id=?",
+            arrayOf(jobId.toString())
+        )
+    }
+
+    fun requestClipJobCancel(jobId: Long) {
+        writableDatabase.execSQL(
+            "UPDATE clip_jobs SET status='cancel_requested', updated_ms=? WHERE id=? AND (status='queued' OR status='running')",
+            arrayOf(System.currentTimeMillis().toString(), jobId.toString())
+        )
+    }
+
+    fun clipJobCanceled(jobId: Long): Boolean = readableDatabase.rawQuery(
+        "SELECT status FROM clip_jobs WHERE id=?",
+        arrayOf(jobId.toString())
+    ).use { cursor -> cursor.moveToFirst() && cursor.getString(0) == "cancel_requested" }
+
+    fun clipJob(jobId: Long): Triple<String, String, String>? = readableDatabase.rawQuery(
+        "SELECT config_json, items_json, status FROM clip_jobs WHERE id=?",
+        arrayOf(jobId.toString())
+    ).use { cursor ->
+        if (cursor.moveToFirst()) Triple(cursor.getString(0), cursor.getString(1), cursor.getString(2)) else null
+    }
+
+    fun deleteClipJob(jobId: Long) {
+        writableDatabase.delete("clip_jobs", "id=?", arrayOf(jobId.toString()))
+    }
+
+    fun saveClipDraft(configJson: String, itemsJson: String) {
+        writableDatabase.insertWithOnConflict(
+            "clip_draft",
+            null,
+            ContentValues().apply {
+                put("id", 1)
+                put("config_json", configJson)
+                put("items_json", itemsJson)
+                put("updated_ms", System.currentTimeMillis())
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun clipDraft(): Pair<String, String>? = readableDatabase.rawQuery(
+        "SELECT config_json, items_json FROM clip_draft WHERE id=1",
+        null
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) to cursor.getString(1) else null }
+
+    fun saveBeatAnalysis(audioKey: String, analysisJson: String) {
+        writableDatabase.insertWithOnConflict(
+            "beat_cache",
+            null,
+            ContentValues().apply {
+                put("audio_key", audioKey)
+                put("analysis_json", analysisJson)
+                put("created_ms", System.currentTimeMillis())
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun beatAnalysis(audioKey: String): BeatAnalysis? = readableDatabase.rawQuery(
+        "SELECT analysis_json FROM beat_cache WHERE audio_key=?",
+        arrayOf(audioKey)
+    ).use { cursor ->
+        if (cursor.moveToFirst()) BeatAnalysis.fromJson(cursor.getString(0)) else null
     }
 
     private fun createPerformanceIndexes(db: SQLiteDatabase) {
@@ -852,6 +1109,26 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 SQLiteDatabase.CONFLICT_REPLACE
             )
         }
+    }
+
+    /** برچسب‌های هر رسانه برای نمایش روی کلیپ. */
+    fun labelsFor(mediaUris: List<String>): Map<String, List<String>> {
+        if (mediaUris.isEmpty()) return emptyMap()
+        val result = HashMap<String, List<String>>()
+        mediaUris.distinct().chunked(200).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            readableDatabase.rawQuery(
+                "SELECT media_uri, label FROM tags WHERE media_uri IN ($placeholders)",
+                chunk.toTypedArray()
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val uri = cursor.getString(0)
+                    val current = result[uri] ?: emptyList()
+                    result[uri] = current + cursor.getString(1)
+                }
+            }
+        }
+        return result
     }
 
     fun mediaLabelModel(uri: String): Int = readableDatabase.rawQuery(
@@ -1745,6 +2022,58 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             },
             SQLiteDatabase.CONFLICT_IGNORE
         )
+    }
+
+    /** افزودن گروهی چند رسانه به یک مجموعه در یک تراکنش. */
+    fun addManyToCollection(collectionId: Long, mediaUris: List<String>) {
+        if (mediaUris.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            mediaUris.forEach { uri ->
+                db.insertWithOnConflict(
+                    "collection_media",
+                    null,
+                    ContentValues().apply {
+                        put("collection_id", collectionId)
+                        put("media_uri", uri)
+                    },
+                    SQLiteDatabase.CONFLICT_IGNORE
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** رسانه‌هایی که در یک گروه مشابه/تکراری با دست‌کم دوبخشی قرار دارند (برای انتخاب خودکار). */
+    fun similarDuplicateUris(): Set<String> {
+        val direct = readableDatabase.rawQuery(
+            """SELECT DISTINCT s1.media_uri FROM similarity_assets s1
+                JOIN similarity_assets s2 ON s2.asset_id<>s1.asset_id
+                AND s2.visual_hash=s1.visual_hash""",
+            null
+        ).use { cursor ->
+            buildSet {
+                while (cursor.moveToNext()) add(cursor.getString(0))
+            }
+        }
+        val grouped = readableDatabase.rawQuery(
+            """SELECT DISTINCT media_uri FROM similarity_group_items
+                WHERE asset_id IN (
+                    SELECT asset_id FROM similarity_group_items gi
+                    JOIN similarity_groups g ON g.id=gi.group_id
+                    WHERE g.group_type IN ('exact_photo','similar_photo')
+                    GROUP BY gi.group_id HAVING COUNT(*) > 1
+                )""",
+            null
+        ).use { cursor ->
+            buildSet {
+                while (cursor.moveToNext()) add(cursor.getString(0))
+            }
+        }
+        return direct + grouped
     }
 
     fun mediaInCollectionPage(collectionId: Long, offset: Int = 0, limit: Int = 200): MediaPage = readMediaRows(

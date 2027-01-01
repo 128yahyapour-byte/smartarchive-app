@@ -17,6 +17,7 @@ data class ClipSource(
             "collection" -> "مجموعه"
             "favorites" -> "علاقه‌مندی‌ها"
             "memories" -> "در همین روز"
+            "place" -> "مکان"
             "search" -> "جست‌وجو"
             else -> "کل آرشیو"
         }
@@ -33,6 +34,7 @@ data class ClipSource(
         fun collection(id: Long) = ClipSource("collection", collectionId = id)
         fun favorites() = ClipSource("favorites")
         fun memories(year: Int) = ClipSource("memories", memoryYear = year)
+        fun place(id: Long) = ClipSource("place", placeId = id)
         fun search(criteria: SearchCriteria) = ClipSource("search", criteria = criteria)
     }
 }

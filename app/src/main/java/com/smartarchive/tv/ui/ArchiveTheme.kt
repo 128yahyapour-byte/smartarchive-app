@@ -375,7 +375,7 @@ internal fun AppCard(
 
 internal enum class NavGlyphKind {
     Gallery, Search, Collections, People, Favorites, Memories, Cameras, Places,
-    Scenes, Similar, Files, Arrange, Backup, Dashboard, History, Settings
+    Scenes, Similar, Clip, Files, Arrange, Backup, Dashboard, History, Settings
 }
 
 /** Compact monochrome line glyphs drawn on Canvas, so the rail needs no icon dependency. */
@@ -474,6 +474,16 @@ internal fun NavGlyph(kind: NavGlyphKind, color: Color, modifier: Modifier = Mod
             NavGlyphKind.Similar -> {
                 rect(0.12f, 0.2f, 0.64f, 0.72f)
                 rect(0.36f, 0.3f, 0.88f, 0.82f)
+            }
+            NavGlyphKind.Clip -> {
+                // نوار فیلم با نت موسیقی: استودیو کلیپ
+                rect(0.08f, 0.28f, 0.92f, 0.78f)
+                line(0.24f, 0.28f, 0.24f, 0.78f)
+                line(0.76f, 0.28f, 0.76f, 0.78f)
+                line(0.42f, 0.42f, 0.42f, 0.68f)
+                line(0.58f, 0.38f, 0.58f, 0.64f)
+                circle(0.35f, 0.42f, 0.07f)
+                circle(0.65f, 0.38f, 0.06f)
             }
             NavGlyphKind.Files -> {
                 val folder = Path().apply {

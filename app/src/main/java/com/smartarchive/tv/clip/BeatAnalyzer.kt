@@ -352,6 +352,7 @@ object BeatAnalyzer {
                     // سقف ایمن: حداکثر ۳ دقیقه آهنگ تحلیل شود تا حافظهٔ دستگاه محدود نماند.
                     val maxShorts = targetRate * 60 * 3
                     var inputDone = false
+                    var idleRounds = 0
                     while (!sawEos && totalShorts < maxShorts) {
                         if (!inputDone) {
                             val inIndex = decoder.dequeueInputBuffer(10_000L)
@@ -375,6 +376,7 @@ object BeatAnalyzer {
                         val outIndex = decoder.dequeueOutputBuffer(bufferInfo, 10_000L)
                         when {
                             outIndex >= 0 -> {
+                                idleRounds = 0
                                 val outBuffer = decoder.getOutputBuffer(outIndex)
                                 if (outBuffer != null && bufferInfo.size > 0) {
                                     outBuffer.order(ByteOrder.LITTLE_ENDIAN)
@@ -387,8 +389,13 @@ object BeatAnalyzer {
                                 decoder.releaseOutputBuffer(outIndex, false)
                                 if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) sawEos = true
                             }
-                            outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
-                            else -> if (!inputDone && sawEos) sawEos = true
+                            outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                                idleRounds = 0
+                            }
+                            else -> {
+                                idleRounds++
+                                if (idleRounds > 60) sawEos = true
+                            }
                         }
                     }
                     try {

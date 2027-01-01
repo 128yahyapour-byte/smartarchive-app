@@ -35,6 +35,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.smartarchive.tv.ui.ArchiveScreen
 import com.smartarchive.tv.ui.ArchiveViewModel
+import com.smartarchive.tv.ui.ClipViewModel
 import com.smartarchive.tv.ui.SmartArchiveTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -46,6 +47,9 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     private val viewModel: ArchiveViewModel by viewModels {
         ArchiveViewModel.Factory(application)
+    }
+    private val clipViewModel: ClipViewModel by viewModels {
+        ClipViewModel.Factory(application)
     }
     private var hasResumedOnce = false
 
@@ -158,6 +162,37 @@ class MainActivity : ComponentActivity() {
                 ) { treeUri: Uri? ->
                     val pending = duplicateCleanupDestPending.value
                     duplicateCleanupDestPending.value = null
+                    if (treeUri != null) {
+                        runCatching {
+                            context.contentResolver.takePersistableUriPermission(
+                                treeUri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            )
+                        }
+                        pending?.invoke(treeUri)
+                    }
+                }
+
+                val clipMusicLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocument()
+                ) { audioUri: Uri? ->
+                    if (audioUri != null) {
+                        runCatching {
+                            context.contentResolver.takePersistableUriPermission(
+                                audioUri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        }
+                        val name = audioUri.lastPathSegment?.substringAfterLast('/') ?: "آهنگ"
+                        clipViewModel.setMusic(audioUri, name)
+                    }
+                }
+                val clipDestPending = remember { mutableStateOf<((Uri) -> Unit)?>(null) }
+                val clipDestLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocumentTree()
+                ) { treeUri: Uri? ->
+                    val pending = clipDestPending.value
+                    clipDestPending.value = null
                     if (treeUri != null) {
                         runCatching {
                             context.contentResolver.takePersistableUriPermission(
@@ -385,7 +420,20 @@ class MainActivity : ComponentActivity() {
                     loadArrangeMoveErrors = viewModel::arrangeMoveErrors,
                     loadCleanupRuns = viewModel::cleanupRuns,
                     loadCleanupRunFiles = viewModel::cleanupRunFiles,
-                    onOpenCleanupHistory = { }
+                    onOpenCleanupHistory = { },
+                    clipViewModel = clipViewModel,
+                    onPickClipMusic = {
+                        runCatching {
+                            clipMusicLauncher.launch(arrayOf("audio/*"))
+                        }
+                    },
+                    onPickClipDestination = { onPicked ->
+                        clipDestPending.value = onPicked
+                        runCatching { clipDestLauncher.launch(null) }
+                    },
+                    onAddManyToCollection = viewModel::addManyToCollection,
+                    onSaveSavedSearch = viewModel::saveSearchFilter,
+                    onDeleteSavedSearch = viewModel::deleteSearchFilter
                 )
             }
         }

@@ -125,6 +125,7 @@ import com.smartarchive.tv.data.BackupState
 import com.smartarchive.tv.data.CleanupFileStatusPage
 import com.smartarchive.tv.data.CleanupRunsPage
 import com.smartarchive.tv.data.BackupVerificationProgress
+import com.smartarchive.tv.data.ClipSource
 import com.smartarchive.tv.data.DuplicateCleanupEligibility
 import com.smartarchive.tv.data.DuplicateCleanupState
 import com.smartarchive.tv.data.MediaEntry
@@ -145,6 +146,7 @@ import com.smartarchive.tv.data.RestoreManifest
 import com.smartarchive.tv.data.RestoreProgress
 import com.smartarchive.tv.data.RestoreSessionSummary
 import com.smartarchive.tv.data.MemoryYear
+import com.smartarchive.tv.data.SavedSearch
 import com.smartarchive.tv.data.SearchCriteria
 import com.smartarchive.tv.data.SimilarGroupKey
 import com.smartarchive.tv.data.SearchMediaResult
@@ -284,7 +286,13 @@ fun ArchiveScreen(
     onStartScanAndProcessing: () -> Unit,
     onStartHeavyProcessing: () -> Unit,
     onStopHeavyProcessing: () -> Unit,
-    onRefreshProcessingProgress: () -> Unit
+    onRefreshProcessingProgress: () -> Unit,
+    clipViewModel: ClipViewModel,
+    onPickClipMusic: () -> Unit,
+    onPickClipDestination: (((Uri) -> Unit) -> Unit),
+    onAddManyToCollection: (Long, List<String>) -> Unit,
+    onSaveSavedSearch: (String, SearchCriteria) -> Unit,
+    onDeleteSavedSearch: (Long) -> Unit
 ) {
     var section by remember { mutableStateOf(ArchiveSection.Gallery) }
     val showCollections = section == ArchiveSection.Collections
@@ -317,7 +325,36 @@ fun ArchiveScreen(
     var showCreateCollection by remember { mutableStateOf(false) }
     var collectionTarget by remember { mutableStateOf<MediaEntry?>(null) }
     var processingMode by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showMultiAdd by remember { mutableStateOf(false) }
     val contentFocus = remember { FocusRequester() }
+
+    fun toggleSelect(entry: MediaEntry) {
+        selectedUris = if (entry.uri in selectedUris) selectedUris - entry.uri else selectedUris + entry.uri
+    }
+
+    fun exitSelectionMode() {
+        selectionMode = false
+        selectedUris = emptySet()
+    }
+
+    fun startAutoClipForPerson(personId: Long) {
+        clipViewModel.autoClipFromSource(
+            ClipSource.search(SearchCriteria(personId = personId))
+        )
+        selectSection(ArchiveSection.Clip)
+    }
+
+    fun startAutoClipForMemories(year: Int) {
+        clipViewModel.autoClipFromSource(ClipSource.memories(year))
+        selectSection(ArchiveSection.Clip)
+    }
+
+    fun openClipFromSearch() {
+        clipViewModel.useSource(ClipSource.search(state.searchCriteria))
+        selectSection(ArchiveSection.Clip)
+    }
 
     fun enterProcessingMode() {
         onStartHeavyProcessing()
@@ -519,6 +556,20 @@ fun ArchiveScreen(
                                 dense = true
                             )
                             TvButton(
+                                text = if (selectionMode) "لغو انتخاب" else "انتخاب چندتایی",
+                                onClick = { if (selectionMode) exitSelectionMode() else selectionMode = true },
+                                style = TvButtonStyle.Secondary,
+                                dense = true
+                            )
+                            if (selectionMode && selectedUris.isNotEmpty()) {
+                                TvButton(
+                                    text = "افزودن ${selectedUris.size} به مجموعه",
+                                    onClick = { showMultiAdd = true },
+                                    style = TvButtonStyle.Primary,
+                                    dense = true
+                                )
+                            }
+                            TvButton(
                                 text = if (state.heavyProcessingEnabled) "حالت پردازش" else "شروع پردازش",
                                 onClick = { enterProcessingMode() },
                                 style = TvButtonStyle.Primary,
@@ -567,7 +618,24 @@ fun ArchiveScreen(
                                     style = TvButtonStyle.Secondary,
                                     dense = true
                                 )
+                                TvButton(
+                                    text = "کلیپ خودکار",
+                                    onClick = {
+                                        currentPerson?.let { person -> startAutoClipForPerson(person.id) }
+                                    },
+                                    style = TvButtonStyle.Primary,
+                                    dense = true
+                                )
                             }
+                        }
+                        ArchiveSection.Memories -> {
+                            val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+                            TvButton(
+                                text = "کلیپ خودکار از سال پیش",
+                                onClick = { startAutoClipForMemories(year - 1) },
+                                style = TvButtonStyle.Secondary,
+                                dense = true
+                            )
                         }
                         else -> { }
                     }
@@ -612,7 +680,14 @@ fun ArchiveScreen(
                     onLoadMore = onLoadMoreSearch,
                     onOpen = { openMedia(it) },
                     onCorrectLabels = onCorrectLabels,
-                    onStartSlideshow = { slideshowSource = SlideshowSource.search(searchCriteria) }
+                    onStartSlideshow = { slideshowSource = SlideshowSource.search(searchCriteria) },
+                    selectionMode = selectionMode,
+                    selectedUris = selectedUris,
+                    onToggleSelect = ::toggleSelect,
+                    savedSearches = state.savedSearches,
+                    onSaveSavedSearch = { name -> onSaveSavedSearch(name, searchCriteria) },
+                    onDeleteSavedSearch = onDeleteSavedSearch,
+                    onStartClip = ::openClipFromSearch
                 )
                 ArchiveSection.Scenes -> VideoScenesView(
                     progress = videoSceneProgress,
@@ -635,6 +710,12 @@ fun ArchiveScreen(
                     onOpen = { entry, positionMs -> openMedia(entry, positionMs) },
                     initialGroup = pendingSimilarKey,
                     onInitialHandled = { pendingSimilarKey = null }
+                )
+                ArchiveSection.Clip -> ClipSectionView(
+                    clip = clipViewModel,
+                    collections = state.collections,
+                    onPickMusic = onPickClipMusic,
+                    onPickDestination = onPickClipDestination
                 )
                 ArchiveSection.Backup -> BackupView(
                     backup = backupState,
@@ -803,7 +884,10 @@ fun ArchiveScreen(
                         listKey = null,
                         onLoadMore = onLoadMoreMedia,
                         onOpen = { openMedia(it) },
-                        firstItemFocusRequester = contentFocus
+                        firstItemFocusRequester = contentFocus,
+                        selectionMode = selectionMode,
+                        selectedUris = selectedUris,
+                        onToggleSelect = ::toggleSelect
                     )
                 }
             }
@@ -893,6 +977,19 @@ fun ArchiveScreen(
         )
     }
 
+    if (showMultiAdd) {
+        AddManyToCollectionDialog(
+            collections = state.collections,
+            count = selectedUris.size,
+            onDismiss = { showMultiAdd = false },
+            onSelect = { id ->
+                onAddManyToCollection(id, selectedUris.toList())
+                showMultiAdd = false
+                exitSelectionMode()
+            }
+        )
+    }
+
     slideshowSource?.let { source ->
         SlideshowDialog(
             source = source,
@@ -930,6 +1027,7 @@ private enum class ArchiveSection(
     Places("places", "مکان‌ها", "مکان‌ها", "مرور لحظه‌ها بر اساس موقعیت", NavGlyphKind.Places),
     Scenes("scenes", "صحنه‌های ویدیو", "صحنه‌های ویدیو", "لحظه‌های کلیدی ویدیوها", NavGlyphKind.Scenes),
     Similar("similar", "تکراری و مشابه", "تکراری و مشابه", "یافتن کپی‌ها و لحظه‌های مشابه", NavGlyphKind.Similar),
+    Clip("clip", "کلیپ", "استودیو کلیپ", "کلیپ سینمایی با ریتم آهنگ", NavGlyphKind.Clip),
     Files("files", "فایل‌ها", "پوشه‌ها و فایل‌ها", "مرور منبع‌های ذخیره‌سازی", NavGlyphKind.Files),
     Arrange("arrange", "چینش", "چینش خودکار", "مرتب‌سازی فایل‌ها در پوشه‌ها", NavGlyphKind.Arrange),
     Backup("backup", "پشتیبان", "پشتیبان و بازیابی", "پشتیبان‌گیری روی USB و بررسی سلامت", NavGlyphKind.Backup),
@@ -1744,7 +1842,10 @@ private fun MediaTimeline(
     listKey: Long?,
     onLoadMore: suspend () -> Unit,
     onOpen: (MediaEntry) -> Unit,
-    firstItemFocusRequester: FocusRequester? = null
+    firstItemFocusRequester: FocusRequester? = null,
+    selectionMode: Boolean = false,
+    selectedUris: Set<String> = emptySet(),
+    onToggleSelect: (MediaEntry) -> Unit = {}
 ) {
     val listState = rememberLazyListState()
     val firstRowKey = timelineItems.firstOrNull { it is MediaTimelineItem.Row }?.key
@@ -1804,8 +1905,10 @@ private fun MediaTimeline(
                     itemsIndexed(item.entries, key = { index, entry -> "gallery-$index-${entry.uri}" }) { index, entry ->
                         MediaCard(
                             entry = entry,
-                            onClick = { onOpen(entry) },
-                            focusRequester = if (item.key == firstRowKey && index == 0) firstItemFocusRequester else null
+                            onClick = { if (selectionMode) onToggleSelect(entry) else onOpen(entry) },
+                            focusRequester = if (item.key == firstRowKey && index == 0) firstItemFocusRequester else null,
+                            selected = selectionMode && entry.uri in selectedUris,
+                            selectionMode = selectionMode
                         )
                     }
                 }
@@ -1818,7 +1921,9 @@ private fun MediaTimeline(
 private fun MediaCard(
     entry: MediaEntry,
     onClick: () -> Unit,
-    focusRequester: FocusRequester? = null
+    focusRequester: FocusRequester? = null,
+    selected: Boolean = false,
+    selectionMode: Boolean = false
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
@@ -1836,8 +1941,12 @@ private fun MediaCard(
             .clip(shape)
             .background(AppSurfaceRaised, shape)
             .border(
-                width = if (focused) 3.dp else 1.dp,
-                color = if (focused) AppAccent else AppBorder.copy(alpha = 0.85f),
+                width = if (focused || selected) 3.dp else 1.dp,
+                color = when {
+                    selected -> AppAccentBlue
+                    focused -> AppAccent
+                    else -> AppBorder.copy(alpha = 0.85f)
+                },
                 shape = shape
             )
             .clickable(
@@ -1859,6 +1968,22 @@ private fun MediaCard(
                     )
                 )
         )
+        if (selectionMode) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) AppAccentBlue else Color(0x6602060D))
+                    .border(2.dp, Color.White.copy(alpha = 0.7f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Text("✓", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -1970,6 +2095,36 @@ private fun CreateCollectionDialog(onDismiss: () -> Unit, onCreate: (String) -> 
         },
         confirmButton = { TextButton(onClick = { onCreate(name) }, enabled = name.isNotBlank()) { Text("ساختن") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("لغو") } },
+        containerColor = Panel,
+        titleContentColor = Paper,
+        textContentColor = Paper
+    )
+}
+
+@Composable
+private fun AddManyToCollectionDialog(
+    collections: List<ArchiveCollection>,
+    count: Int,
+    onDismiss: () -> Unit,
+    onSelect: (Long) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("افزودن $count رسانهٔ انتخابی به مجموعه") },
+        text = {
+            if (collections.isEmpty()) {
+                Text("هنوز مجموعه‌ای ساخته نشده است.")
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(collections, key = { it.id }) { collection ->
+                        OutlinedButton(onClick = { onSelect(collection.id) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(collection.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("بستن") } },
         containerColor = Panel,
         titleContentColor = Paper,
         textContentColor = Paper
@@ -2890,12 +3045,20 @@ private fun SearchView(
     onLoadMore: suspend () -> Unit,
     onOpen: (MediaEntry) -> Unit,
     onCorrectLabels: (String, Map<String, String?>) -> Unit,
-    onStartSlideshow: () -> Unit
+    onStartSlideshow: () -> Unit,
+    selectionMode: Boolean = false,
+    selectedUris: Set<String> = emptySet(),
+    onToggleSelect: (MediaEntry) -> Unit = {},
+    savedSearches: List<SavedSearch> = emptyList(),
+    onSaveSavedSearch: (String) -> Unit = {},
+    onDeleteSavedSearch: (Long) -> Unit = {},
+    onStartClip: () -> Unit = {}
 ) {
     var showPeoplePicker by remember { mutableStateOf(false) }
     var showLabelPicker by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTypePicker by remember { mutableStateOf(false) }
+    var showSaveFilter by remember { mutableStateOf(false) }
     var editingEntry by remember { mutableStateOf<MediaEntry?>(null) }
     val gridState = rememberLazyGridState()
 
@@ -2929,6 +3092,23 @@ private fun SearchView(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+        if (savedSearches.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("ذخیره‌شده:", color = Muted, fontSize = 13.sp)
+                savedSearches.forEach { saved ->
+                    OutlinedButton(onClick = { onSearch(saved.criteria) }) {
+                        Text(saved.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                TextButton(onClick = { onDeleteSavedSearch(savedSearches.first().id) }) {
+                    Text("حذف قدیمی‌ترین", fontSize = 12.sp)
+                }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2947,6 +3127,14 @@ private fun SearchView(
             OutlinedButton(onClick = onStartSlideshow, enabled = results.isNotEmpty() && !loading) {
                 Text("نمایش اسلایدی")
             }
+            OutlinedButton(
+                onClick = onStartClip,
+                enabled = results.isNotEmpty() && !loading
+            ) { Text("ساخت کلیپ از این نتیجه") }
+            OutlinedButton(
+                onClick = { showSaveFilter = true },
+                enabled = criteria != SearchCriteria()
+            ) { Text("ذخیرهٔ این فیلتر") }
             TextButton(
                 onClick = { onSearch(SearchCriteria()) },
                 enabled = criteria != SearchCriteria()
@@ -2977,8 +3165,10 @@ private fun SearchView(
                 itemsIndexed(results, key = { index, result -> "search-$index-${result.entry.uri}" }) { _, result ->
                     SearchResultCard(
                         result = result,
-                        onOpen = { onOpen(result.entry) },
-                        onEditLabels = { editingEntry = result.entry }
+                        onOpen = { if (selectionMode) onToggleSelect(result.entry) else onOpen(result.entry) },
+                        onEditLabels = { editingEntry = result.entry },
+                        selected = selectionMode && result.entry.uri in selectedUris,
+                        selectionMode = selectionMode
                     )
                 }
             }
@@ -3054,17 +3244,62 @@ private fun SearchView(
             }
         )
     }
+    if (showSaveFilter) {
+        var filterName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showSaveFilter = false },
+            title = { Text("ذخیرهٔ فیلتر جست‌وجو") },
+            text = {
+                OutlinedTextField(
+                    value = filterName,
+                    onValueChange = { filterName = it },
+                    label = { Text("نام فیلتر") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onSaveSavedSearch(filterName)
+                        showSaveFilter = false
+                    },
+                    enabled = filterName.isNotBlank()
+                ) { Text("ذخیره") }
+            },
+            dismissButton = { TextButton(onClick = { showSaveFilter = false }) { Text("لغو") } }
+        )
+    }
 }
 
 @Composable
 private fun SearchResultCard(
     result: SearchMediaResult,
     onOpen: () -> Unit,
-    onEditLabels: () -> Unit
+    onEditLabels: () -> Unit,
+    selected: Boolean = false,
+    selectionMode: Boolean = false
 ) {
     FocusCard(onClick = onOpen, modifier = Modifier.fillMaxWidth().height(296.dp)) {
         Column {
-            MediaThumbnail(result.entry, modifier = Modifier.fillMaxWidth().height(116.dp))
+            Box {
+                MediaThumbnail(result.entry, modifier = Modifier.fillMaxWidth().height(116.dp))
+                if (selectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) AppAccentBlue else Color(0x6602060D))
+                            .border(2.dp, Color.White.copy(alpha = 0.7f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (selected) {
+                            Text("✓", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
             Text(
                 result.entry.name,
                 modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp),

@@ -47,6 +47,7 @@ import com.smartarchive.tv.data.SimilarMediaGroupsPage
 import com.smartarchive.tv.data.SimilarGroupKey
 import com.smartarchive.tv.data.SimilarityProgress
 import com.smartarchive.tv.data.SourceProgressRow
+import com.smartarchive.tv.data.SavedSearch
 import com.smartarchive.tv.data.SlideshowPage
 import com.smartarchive.tv.data.SlideshowSource
 import com.smartarchive.tv.data.SlideshowState
@@ -127,6 +128,7 @@ data class ArchiveUiState(
     val lastVerifyAt: Long = 0,
     val cleanupTotals: CleanupTotals? = null,
     val counts: ArchiveCounts = ArchiveCounts(0, 0, 0),
+    val savedSearches: List<SavedSearch> = emptyList(),
     val message: String = ""
 )
 
@@ -175,6 +177,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         val autoBackupIntervalDays: Int
         val treeSources: List<Pair<String, String>>
         val backup: BackupState
+        val savedSearches: List<SavedSearch>
         val heavyProcessingEnabled: Boolean
         try {
             firstPage = database.mediaPage(limit = MEDIA_PAGE_SIZE)
@@ -188,6 +191,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             autoBackupIntervalDays = database.autoBackupIntervalDays()
             treeSources = database.folderSources()
             backup = database.backupState()
+            savedSearches = database.savedSearches()
             heavyProcessingEnabled = database.heavyProcessingEnabled()
         } catch (error: CancellationException) {
             throw error
@@ -238,6 +242,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                     autoBackupIntervalDays = autoBackupIntervalDays,
                     treeSources = treeSources,
                     backup = backup,
+                    savedSearches = savedSearches,
                     heavyProcessingEnabled = heavyProcessingEnabled
                 )
             }
@@ -672,6 +677,29 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             database.addToCollection(collectionId, mediaUri)
             refresh()
+        }
+    }
+
+    /** افزودن گروهی چند رسانهٔ انتخاب‌شده به یک مجموعه. */
+    fun addManyToCollection(collectionId: Long, mediaUris: List<String>) {
+        if (mediaUris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            database.addManyToCollection(collectionId, mediaUris)
+            refresh()
+        }
+    }
+
+    fun saveSearchFilter(name: String, criteria: SearchCriteria) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.createSavedSearch(name, criteria)
+            _state.update { it.copy(savedSearches = database.savedSearches()) }
+        }
+    }
+
+    fun deleteSearchFilter(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.deleteSavedSearch(id)
+            _state.update { it.copy(savedSearches = database.savedSearches()) }
         }
     }
 
