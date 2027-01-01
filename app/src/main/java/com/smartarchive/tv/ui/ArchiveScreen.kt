@@ -449,10 +449,10 @@ fun ArchiveScreen(
             }
         }
     }
-    LaunchedEffect(showPeople) {
+    LaunchedEffect(showPeople, state.counts.pendingAnalysis) {
         if (showPeople) onOpenPeople()
     }
-    LaunchedEffect(showSearch) {
+    LaunchedEffect(showSearch, state.counts.pendingAnalysis) {
         if (showSearch) onOpenSearch()
     }
     LaunchedEffect(state.peopleRevision, currentPerson?.id) {

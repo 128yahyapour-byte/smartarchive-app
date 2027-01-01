@@ -40,8 +40,21 @@ class AutoBackupWorker(
             val sessionId = database.activeAutoBackupSession()
                 ?: startSession(database, destination) ?: return Result.success()
 
-            processBatch(database, sessionId, destination)
+            val deadline = System.nanoTime() + WORK_BUDGET_NS
+            while (!isStopped && System.nanoTime() < deadline) {
+                if (!database.autoBackupEnabled()) break
+                if (database.backupState().isActive || database.isBackupRequested()) break
+                val before = database.totalChangedForSession(sessionId)
+                if (before <= 0) break
+                processBatch(database, sessionId, destination)
+                val after = database.totalChangedForSession(sessionId)
+                if (after >= before) break
+            }
 
+            if (!database.autoBackupEnabled()) {
+                abandonSession(database, sessionId)
+                return Result.success()
+            }
             val pending = database.totalChangedForSession(sessionId)
             if (pending > 0) {
                 AutoBackupScheduler.enqueueNextBatch(applicationContext)
@@ -123,7 +136,7 @@ class AutoBackupWorker(
             files.forEachIndexed { index, file ->
                 if (index > 0) append(",")
                 append(
-                    """{"name":${jsonString(file.fileName)},"uri":"","mime":"application/octet-stream","path":${jsonString(file.path)},"size_bytes":${file.sizeBytes},"sha256":${jsonString(file.sha256)}}"""
+                    """{"name":${jsonString(file.fileName)},"uri":"","mime":${jsonString(file.mimeType)},"path":${jsonString(file.path)},"size_bytes":${file.sizeBytes},"sha256":${jsonString(file.sha256)}}"""
                 )
             }
             append("],")
@@ -204,7 +217,8 @@ class AutoBackupWorker(
 
     companion object {
         const val BACKUP_ROOT_DIR = "SmartArchiveBackup"
-        private const val MEDIA_BATCH = 6
+        private const val MEDIA_BATCH = 16
+        private const val WORK_BUDGET_NS = 240L * 1_000_000_000L
         private val AUTO_STAMP_FORMAT = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT)
     }
 }

@@ -4398,7 +4398,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
 
     fun allAutoBackupSessionFiles(sessionId: Long): List<AutoBackupManifestFile> = readableDatabase.rawQuery(
-        "SELECT path, file_name, size_bytes, sha256 FROM auto_backup_session_files WHERE session_id=? ORDER BY path",
+        "SELECT path, file_name, mime_type, size_bytes, sha256 FROM auto_backup_session_files WHERE session_id=? ORDER BY path",
         arrayOf(sessionId.toString())
     ).use { cursor ->
         buildList {
@@ -4407,8 +4407,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                     AutoBackupManifestFile(
                         path = cursor.getString(0),
                         fileName = cursor.getString(1),
-                        sizeBytes = cursor.getLong(2),
-                        sha256 = cursor.getString(3)
+                        mimeType = cursor.getString(2) ?: "application/octet-stream",
+                        sizeBytes = cursor.getLong(3),
+                        sha256 = cursor.getString(4)
                     )
                 )
             }

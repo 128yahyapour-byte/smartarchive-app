@@ -8,6 +8,7 @@ import androidx.work.WorkerParameters
 import com.smartarchive.tv.data.ArchiveDatabase
 import com.smartarchive.tv.data.ArrangeMoveItem
 import java.io.IOException
+import java.util.concurrent.CancellationException
 
 /**
  * اجرای پایدار جابه‌جایی فایل‌های یک طرح چینش تأییدشده: هر بار دستهٔ کوچکی از صف
@@ -20,20 +21,26 @@ class ArrangeMoveWorker(
 ) : CoroutineWorker(appContext, workerParams) {
     override suspend fun doWork(): Result {
         val database = ArchiveDatabase(applicationContext)
+        val deadline = System.nanoTime() + WORK_BUDGET_NS
         try {
-            val plan = database.arrangeConfirmedPlan()
-            if (plan != null) {
+            while (!isStopped && System.nanoTime() < deadline) {
+                val plan = database.arrangeConfirmedPlan() ?: break
                 val items = database.nextArrangeMoves(plan.id, MOVE_BATCH)
                 if (items.isEmpty()) {
                     database.finishArrangePlanExecution(plan.id)
-                } else {
-                    processBatch(database, plan.id, items)
+                    continue
+                }
+                processBatch(database, plan.id, items)
+                if (database.pendingArrangeMoveCount(plan.id) == 0) {
+                    database.finishArrangePlanExecution(plan.id)
                 }
             }
             val stillRunning = database.arrangeConfirmedPlan()
             if (stillRunning != null && database.pendingArrangeMoveCount(stillRunning.id) > 0) {
                 ArrangeScheduler.enqueueNextBatch(applicationContext)
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             database.arrangeConfirmedPlan()?.let { plan ->
                 database.setArrangePlanError(plan.id, error.message ?: "اجرای جابه‌جایی متوقف شد")
@@ -86,7 +93,8 @@ class ArrangeMoveWorker(
     }
 
     companion object {
-        private const val MOVE_BATCH = 6
+        private const val MOVE_BATCH = 8
+        private const val WORK_BUDGET_NS = 240L * 1_000_000_000L
     }
 }
 

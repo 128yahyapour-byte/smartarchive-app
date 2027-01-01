@@ -16,6 +16,7 @@ data class CleanupTotals(
 data class AutoBackupManifestFile(
     val path: String,
     val fileName: String,
+    val mimeType: String,
     val sizeBytes: Long,
     val sha256: String
 )

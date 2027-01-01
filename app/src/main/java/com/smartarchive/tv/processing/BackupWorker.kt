@@ -22,19 +22,25 @@ class BackupWorker(
     override suspend fun doWork(): Result {
         val database = ArchiveDatabase(applicationContext)
         try {
-            if (database.isBackupCancelRequested()) {
-                finishRun(database, cancelled = true)
-            } else {
+            val deadline = System.nanoTime() + WORK_BUDGET_NS
+            while (!isStopped && System.nanoTime() < deadline) {
+                if (database.isBackupCancelRequested()) {
+                    finishRun(database, cancelled = true)
+                    break
+                }
                 val state = database.backupState()
                 if (state.isActive) {
                     step(database)
                 } else if (database.isBackupRequested()) {
                     database.clearBackupRequest()
                     startRun(database)
+                } else {
+                    break
                 }
+                if (database.backupState().phase !in ACTIVE_PHASES) break
             }
             val next = database.backupState()
-            val keepGoing = next.isActive && !database.isBackupCancelRequested()
+            val keepGoing = next.isActive && !database.isBackupCancelRequested() && !isStopped
             if (keepGoing) BackupScheduler.enqueueNextBatch(applicationContext)
         } catch (error: SecurityException) {
             database.setBackupError(error.message ?: "دسترسی به درایو پشتیبان داده نشد")
@@ -485,6 +491,8 @@ class BackupWorker(
         private const val VERIFY_BATCH = 60
         private const val CATALOG_PAGE = 200
         private const val MANIFEST_PAGE = 300
+        private const val WORK_BUDGET_NS = 240L * 1_000_000_000L
+        private val ACTIVE_PHASES = setOf("preparing", "catalog", "thumbnails", "media", "verify")
     }
 }
 
