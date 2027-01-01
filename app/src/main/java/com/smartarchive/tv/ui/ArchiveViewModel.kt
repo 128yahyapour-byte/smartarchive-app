@@ -66,6 +66,7 @@ import com.smartarchive.tv.processing.BackupRestore
 import com.smartarchive.tv.processing.BackupScheduler
 import com.smartarchive.tv.processing.CameraScheduler
 import com.smartarchive.tv.processing.DeviceBooster
+import com.smartarchive.tv.processing.ProcessingKeeperService
 import com.smartarchive.tv.processing.DriveHealth
 import com.smartarchive.tv.processing.MemoriesScheduler
 import com.smartarchive.tv.processing.DuplicateCleanup
@@ -565,6 +566,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 database.resumeMediaStoreScan()
                 DeviceBooster.freeBackgroundApps(getApplication())
                 DeviceBooster.boostCurrentProcess()
+                ProcessingKeeperService.start(getApplication())
                 ArchiveScheduler.schedule(getApplication())
                 if (database.pendingPlacesWork()) PlacesScheduler.schedule(getApplication())
                 if (database.camerasPendingCount() > 0) CameraScheduler.schedule(getApplication())
@@ -637,6 +639,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 }
                 DeviceBooster.freeBackgroundApps(getApplication())
                 DeviceBooster.boostCurrentProcess()
+                ProcessingKeeperService.start(getApplication())
                 if (database.hasSources() || database.counts().media > 0) {
                     ArchiveScheduler.schedule(getApplication())
                 }
@@ -655,6 +658,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 database.setHeavyProcessingEnabled(false)
+                ProcessingKeeperService.stop(getApplication())
                 ArchiveScheduler.cancel(getApplication())
                 PlacesScheduler.cancel(getApplication())
                 CameraScheduler.cancel(getApplication())

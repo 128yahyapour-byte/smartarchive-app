@@ -6,10 +6,17 @@ import android.content.Intent
 import android.content.pm.PackageManager
 
 /**
- * حالت پردازش سنگین: برنامه‌های پس‌زمینهٔ دیگر بسته می‌شوند و اولویت اجرا به همین برنامه
- * داده می‌شود تا اسکن و تحلیل چهره با بیشترین سرعت ممکن انجام شود.
+ * حالت پردازش سنگین: منابع دستگاه به پردازش اختصاص داده می‌شود — تلاش برای بستن
+ * پردازش‌های بیکار دیگر (کجا که سیستم اجازه بدهد) و بالا بردن اولویت اجرای رشته‌های
+ * همین برنامه تا بیشترین سهم CPU و حافظه را بگیرند.
  */
 object DeviceBooster {
+    /**
+     * کوشش برای بستن پردازش‌های بیکار بقیهٔ برنامه‌ها. روی اندرویدهای جدید سیستم اجازهٔ
+     * بستن برنامه‌های دیگری را نمی‌دهد؛ کار اصلی را سرویس پیش‌زمینهٔ ProcessingKeeperService
+     * انجام می‌دهد که با اولویت پیش‌زمینه، حافظه را برای ما آزاد می‌کند. این تابع بی‌ضرر
+     * به‌عنوان لایهٔ اضافی نگه داشته می‌شود.
+     */
     fun freeBackgroundApps(context: Context) {
         runCatching {
             val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
@@ -41,10 +48,13 @@ object DeviceBooster {
         }
     }
 
-    /** آزادسازی حافظهٔ برنامه‌های بسته‌شده و بالا بردن اولویت رشتهٔ جاری برای پردازش. */
+    /** بالاترین اولویت پردازشی که یک برنامه به رشتهٔ خودش می‌دهد؛ CPU را از بقیه می‌گیرد. */
     fun boostCurrentProcess() {
-        runCatching {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_FOREGROUND)
+        val urgent = runCatching {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+        }.isSuccess
+        if (!urgent) {
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_FOREGROUND) }
         }
         runCatching { System.gc() }
     }

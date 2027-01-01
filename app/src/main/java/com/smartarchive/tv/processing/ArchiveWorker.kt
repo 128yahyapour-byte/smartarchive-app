@@ -28,6 +28,8 @@ class ArchiveWorker(
 
         return try {
             if (!database.heavyProcessingEnabled()) return Result.success()
+            // بیشترین سهم پردازنده برای رشتهٔ تحلیل (اگر سیستم اجازه دهد).
+            DeviceBooster.boostCurrentProcess()
             // ۱) تحلیل چهره/برچسب «قبل از» فهرست‌سازی اجرا می‌شود تا فهرست‌سازی یک پوشهٔ
             // بزرگ USB هرگز مانع ظاهرشدن تدریجی افراد در بخش «افراد» نشود.
             // رسانه‌هایی که هنوز فهرست نشده‌اند در همین حلقه بلافاصله رد می‌شوند.
