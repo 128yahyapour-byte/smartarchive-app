@@ -437,7 +437,11 @@ class BackupWorker(
     }
 
     private fun finishRun(database: ArchiveDatabase, cancelled: Boolean) {
+        val state = database.backupState()
         database.finishBackupRun(cancelled, "")
+        if (!cancelled && state.verifiedFiles > 0) {
+            database.setLastVerifyAtMs(System.currentTimeMillis())
+        }
         database.clearBackupRequest()
     }
 

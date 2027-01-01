@@ -160,6 +160,7 @@ class AutoBackupWorker(
         val mediaCount = database.autoBackupSessionFileCount(sessionId)
         val failedCount = database.autoBackupSessionFailedCount(sessionId)
         database.finishAutoBackupSession(sessionId, historyId, mediaCount, mediaCount, failedCount)
+        if (mediaCount > 0) database.setLastVerifyAtMs(System.currentTimeMillis())
     }
 
     private fun abandonSession(database: ArchiveDatabase, sessionId: Long) {
