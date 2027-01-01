@@ -55,7 +55,7 @@ data class DetectedFace(
     val embeddingModel: Int = 0
 )
 
-const val FACE_EMBEDDING_MODEL_VERSION = 1
+const val FACE_EMBEDDING_MODEL_VERSION = 2
 const val FACE_EMBEDDING_DIMENSIONS = 512
 const val VISUAL_LABEL_MODEL_VERSION = 2
 

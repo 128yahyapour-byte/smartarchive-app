@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -90,7 +91,7 @@ fun MemoriesView(
             hasMore = false
         } else {
             val page = loadYearMedia(year, 0)
-            entries = page.entries
+            entries = page.entries.distinctBy { it.uri }
             hasMore = page.hasMore
         }
     }
@@ -102,7 +103,7 @@ fun MemoriesView(
         scope.launch {
             try {
                 val page = loadYearMedia(year, entries.size)
-                entries = entries + page.entries
+                entries = (entries + page.entries).distinctBy { it.uri }
                 hasMore = page.hasMore
             } finally {
                 loadingMore = false
@@ -203,7 +204,7 @@ fun MemoriesView(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(entries, key = { it.uri }) { entry ->
+                    itemsIndexed(entries, key = { index, entry -> "memory-$index-${entry.uri}" }) { _, entry ->
                         MemoryMediaCard(entry = entry, onClick = { onOpen(entry) })
                     }
                 }

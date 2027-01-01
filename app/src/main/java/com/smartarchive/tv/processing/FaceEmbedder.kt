@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.RectF
 import com.smartarchive.tv.data.FACE_EMBEDDING_DIMENSIONS
+import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 import java.io.Closeable
 import java.io.File
@@ -20,56 +21,54 @@ import java.nio.channels.FileChannel
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Produces an age-tolerant identity embedding for an aligned 160x160 face crop using the
- * bundled FaceNet-512 TFLite model. The model runs fully on-device and is loaded from private
- * storage once per batch so memory can be released between worker runs.
+ * استانداردترین روش تشخیص هویت چهره: مدل ArcFace R100 آموزش‌دیده روی MS1MV3
+ * (InsightFace) به‌صورت TFLite کوانتایز INT8. چهره با تبدیل شباهت پنج‌نقطه‌ای
+ * ArcFace روی ۱۱۲×۱۱۲ هم‌تراز می‌شود و بردار ۵۱۲بعدی نرمال‌شده برمی‌گرداند.
  */
 class FaceEmbedder(private val context: Context) : Closeable {
     private var interpreter: Interpreter? = null
     private var loadFailed = false
+    private var inputUint8 = true
+    private var inputScale = 2f / 255f
+    private var inputZeroPoint = 127
+    private var inputNchw = false
+    private var outputUint8 = true
+    private var outputScale = 1f / 127.5f
+    private var outputZeroPoint = 127
 
-    fun embed(bitmap: Bitmap, bounds: RectF, leftEye: PointF?, rightEye: PointF?): FloatArray? {
+    fun embed(
+        bitmap: Bitmap,
+        bounds: RectF,
+        leftEye: PointF?,
+        rightEye: PointF?,
+        nose: PointF?,
+        mouthLeft: PointF?,
+        mouthRight: PointF?
+    ): FloatArray? {
         val model = interpreter() ?: return null
-        val aligned = alignFace(bitmap, bounds, leftEye, rightEye) ?: return null
+        val aligned = alignFace(bitmap, bounds, leftEye, rightEye, nose, mouthLeft, mouthRight) ?: return null
         return try {
-            val input = FloatArray(INPUT_SIZE * INPUT_SIZE * 3)
-            val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
-            aligned.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
-            var sum = 0.0
-            var index = 0
-            for (pixel in pixels) {
-                val red = ((pixel shr 16) and 0xFF).toFloat()
-                val green = ((pixel shr 8) and 0xFF).toFloat()
-                val blue = (pixel and 0xFF).toFloat()
-                input[index++] = red
-                input[index++] = green
-                input[index++] = blue
-                sum += red + green + blue
+            val input = prepareInput(aligned)
+            val outputBuffer = if (outputUint8) {
+                ByteBuffer.allocateDirect(OUTPUT_DIMENSIONS).order(ByteOrder.nativeOrder())
+            } else {
+                ByteBuffer.allocateDirect(OUTPUT_DIMENSIONS * 4).order(ByteOrder.nativeOrder())
             }
-            // FaceNet is trained on zero-mean, unit-variance standardized crops.
-            val mean = (sum / input.size).toFloat()
-            var variance = 0.0
-            for (value in input) {
-                val delta = value - mean
-                variance += delta * delta
-            }
-            val minimumStd = 1f / sqrt(input.size.toFloat()).toFloat()
-            val std = max(sqrt(variance / input.size).toFloat(), minimumStd)
-            for (i in input.indices) input[i] = (input[i] - mean) / std
-
-            val inputBuffer = ByteBuffer.allocateDirect(input.size * 4)
-                .order(ByteOrder.nativeOrder())
-            inputBuffer.asFloatBuffer().put(input)
-            inputBuffer.rewind()
-            val outputBuffer = ByteBuffer.allocateDirect(FACE_EMBEDDING_DIMENSIONS * 4)
-                .order(ByteOrder.nativeOrder())
-            model.run(inputBuffer, outputBuffer)
+            model.run(input, outputBuffer)
             outputBuffer.rewind()
-            val embedding = FloatArray(FACE_EMBEDDING_DIMENSIONS)
-            outputBuffer.asFloatBuffer().get(embedding)
+            val embedding = FloatArray(OUTPUT_DIMENSIONS)
+            if (outputUint8) {
+                for (index in embedding.indices) {
+                    val raw = outputBuffer.get().toInt() and 0xFF
+                    embedding[index] = (raw - outputZeroPoint) * outputScale
+                }
+            } else {
+                outputBuffer.asFloatBuffer().get(embedding)
+            }
             if (!normalize(embedding)) return null
             embedding
         } catch (_: Throwable) {
@@ -85,27 +84,143 @@ class FaceEmbedder(private val context: Context) : Closeable {
         if (loadFailed) return null
         return try {
             val modelFile = File(context.filesDir, MODEL_FILE)
-            if (!modelFile.exists() || modelFile.length() == 0L) {
-                modelFile.parentFile?.mkdirs()
-                context.assets.open(MODEL_ASSET).use { input ->
-                    FileOutputStream(modelFile).use { output -> input.copyTo(output) }
-                }
-            }
+            copyAssetIfNeeded(modelFile)
             val mapped = FileInputStream(modelFile).channel.use { channel ->
                 channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size())
             }
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
             val options = Interpreter.Options().apply {
-                setNumThreads(2)
+                setNumThreads(threads)
                 setUseXNNPACK(true)
             }
-            Interpreter(mapped, options).also { interpreter = it }
+            val created = Interpreter(mapped, options)
+            val inputTensor = created.getInputTensor(0)
+            val outputTensor = created.getOutputTensor(0)
+            val outputShape = outputTensor.shape()
+            if (outputShape.isEmpty() || outputShape.last() != OUTPUT_DIMENSIONS) {
+                created.close()
+                loadFailed = true
+                return null
+            }
+            val inputShape = inputTensor.shape()
+            if (inputShape.size != 4) {
+                created.close()
+                loadFailed = true
+                return null
+            }
+            inputNchw = inputShape[1] == 3 && inputShape[3] != 3
+            when (inputTensor.dataType()) {
+                DataType.UINT8 -> {
+                    inputUint8 = true
+                    val q = inputTensor.quantizationParams()
+                    inputScale = q.scale.takeIf { it > 0f } ?: (2f / 255f)
+                    inputZeroPoint = q.zeroPoint
+                }
+                DataType.FLOAT32 -> inputUint8 = false
+                else -> {
+                    created.close()
+                    loadFailed = true
+                    return null
+                }
+            }
+            when (outputTensor.dataType()) {
+                DataType.UINT8 -> {
+                    outputUint8 = true
+                    val q = outputTensor.quantizationParams()
+                    outputScale = q.scale.takeIf { it > 0f } ?: (1f / 127.5f)
+                    outputZeroPoint = q.zeroPoint
+                }
+                DataType.FLOAT32 -> outputUint8 = false
+                else -> {
+                    created.close()
+                    loadFailed = true
+                    return null
+                }
+            }
+            created.also { interpreter = it }
         } catch (_: Throwable) {
             loadFailed = true
             null
         }
     }
 
-    private fun alignFace(bitmap: Bitmap, bounds: RectF, leftEye: PointF?, rightEye: PointF?): Bitmap? {
+    private fun copyAssetIfNeeded(target: File) {
+        if (target.isFile && target.length() == MODEL_EXPECTED_BYTES) return
+        target.parentFile?.mkdirs()
+        if (target.exists()) target.delete()
+        context.assets.open(MODEL_ASSET).use { input ->
+            FileOutputStream(target).use { output -> input.copyTo(output) }
+        }
+    }
+
+    private fun prepareInput(aligned: Bitmap): ByteBuffer {
+        val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
+        aligned.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
+        val channelCount = INPUT_SIZE * INPUT_SIZE
+        if (inputUint8) {
+            val buffer = ByteBuffer.allocateDirect(channelCount * 3).order(ByteOrder.nativeOrder())
+            val bytes = ByteArray(channelCount * 3)
+            for (index in pixels.indices) {
+                val pixel = pixels[index]
+                val blue = quantizeChannel(pixel and 0xFF)
+                val green = quantizeChannel((pixel shr 8) and 0xFF)
+                val red = quantizeChannel((pixel shr 16) and 0xFF)
+                if (inputNchw) {
+                    bytes[index] = blue
+                    bytes[channelCount + index] = green
+                    bytes[channelCount * 2 + index] = red
+                } else {
+                    val base = index * 3
+                    bytes[base] = blue
+                    bytes[base + 1] = green
+                    bytes[base + 2] = red
+                }
+            }
+            buffer.put(bytes)
+            buffer.rewind()
+            return buffer
+        }
+        val buffer = ByteBuffer.allocateDirect(channelCount * 3 * 4).order(ByteOrder.nativeOrder())
+        val values = FloatArray(channelCount * 3)
+        for (index in pixels.indices) {
+            val pixel = pixels[index]
+            val blue = normalizeChannel(pixel and 0xFF)
+            val green = normalizeChannel((pixel shr 8) and 0xFF)
+            val red = normalizeChannel((pixel shr 16) and 0xFF)
+            if (inputNchw) {
+                values[index] = blue
+                values[channelCount + index] = green
+                values[channelCount * 2 + index] = red
+            } else {
+                val base = index * 3
+                values[base] = blue
+                values[base + 1] = green
+                values[base + 2] = red
+            }
+        }
+        buffer.asFloatBuffer().put(values)
+        buffer.rewind()
+        return buffer
+    }
+
+    /** ورودی استاندارد InsightFace: کانال‌ها به ترتیب BGR و نرمال‌سازی (x-127.5)/127.5. */
+    private fun normalizeChannel(channel: Int): Float = (channel - 127.5f) / 127.5f
+
+    private fun quantizeChannel(channel: Int): Byte {
+        val normalized = normalizeChannel(channel)
+        val value = (normalized / inputScale + inputZeroPoint).roundToInt().coerceIn(0, 255)
+        return value.toByte()
+    }
+
+    private fun alignFace(
+        bitmap: Bitmap,
+        bounds: RectF,
+        leftEye: PointF?,
+        rightEye: PointF?,
+        nose: PointF?,
+        mouthLeft: PointF?,
+        mouthRight: PointF?
+    ): Bitmap? {
         if (bitmap.width <= 0 || bitmap.height <= 0) return null
         val output = Bitmap.createBitmap(INPUT_SIZE, INPUT_SIZE, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
@@ -113,19 +228,44 @@ class FaceEmbedder(private val context: Context) : Closeable {
         val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
         val matrix = Matrix()
 
-        if (leftEye != null && rightEye != null) {
-            val deltaX = rightEye.x - leftEye.x
-            val deltaY = rightEye.y - leftEye.y
+        val eyes = listOfNotNull(leftEye, rightEye).sortedBy { it.x }
+        val mouth = listOfNotNull(mouthLeft, mouthRight).sortedBy { it.x }
+        val eyeLeft = eyes.getOrNull(0)
+        val eyeRight = eyes.getOrNull(1)
+
+        if (eyeLeft != null && eyeRight != null && nose != null && mouth.size == 2) {
+            val src = arrayOf(
+                floatArrayOf(eyeLeft.x, eyeLeft.y),
+                floatArrayOf(eyeRight.x, eyeRight.y),
+                floatArrayOf(nose.x, nose.y),
+                floatArrayOf(mouth[0].x, mouth[0].y),
+                floatArrayOf(mouth[1].x, mouth[1].y)
+            )
+            val transform = similarityTransform(src, REFERENCE_5_POINTS)
+            if (transform != null) {
+                matrix.setValues(transform)
+                canvas.drawBitmap(bitmap, matrix, paint)
+                return output
+            }
+        }
+        if (eyeLeft != null && eyeRight != null) {
+            val deltaX = eyeRight.x - eyeLeft.x
+            val deltaY = eyeRight.y - eyeLeft.y
             val eyeDistance = hypot(deltaX.toDouble(), deltaY.toDouble()).toFloat()
             if (eyeDistance >= MIN_EYE_DISTANCE) {
-                val angle = Math.toDegrees(atan2(deltaY.toDouble(), deltaX.toDouble())).toFloat()
-                val scale = (INPUT_SIZE * TARGET_EYE_DISTANCE_RATIO) / eyeDistance
-                val middleX = (leftEye.x + rightEye.x) / 2f
-                val middleY = (leftEye.y + rightEye.y) / 2f
-                matrix.postTranslate(-middleX, -middleY)
-                matrix.postRotate(-angle)
+                val refLeft = REFERENCE_5_POINTS[0]
+                val refRight = REFERENCE_5_POINTS[1]
+                val refDeltaX = refRight[0] - refLeft[0]
+                val refDeltaY = refRight[1] - refLeft[1]
+                val refDistance = hypot(refDeltaX.toDouble(), refDeltaY.toDouble()).toFloat()
+                val scale = refDistance / eyeDistance
+                val srcAngle = atan2(deltaY.toDouble(), deltaX.toDouble())
+                val dstAngle = atan2(refDeltaY.toDouble(), refDeltaX.toDouble())
+                val degrees = Math.toDegrees(dstAngle - srcAngle).toFloat()
+                matrix.postTranslate(-eyeLeft.x, -eyeLeft.y)
+                matrix.postRotate(degrees)
                 matrix.postScale(scale, scale)
-                matrix.postTranslate(INPUT_SIZE * 0.5f, INPUT_SIZE * EYE_LINE_RATIO)
+                matrix.postTranslate(refLeft[0], refLeft[1])
                 canvas.drawBitmap(bitmap, matrix, paint)
                 return output
             }
@@ -141,6 +281,47 @@ class FaceEmbedder(private val context: Context) : Closeable {
         matrix.postScale(scale, scale)
         canvas.drawBitmap(bitmap, matrix, paint)
         return output
+    }
+
+    /**
+     * حل کمترین مربعات تبدیل شباهت (چرخش + مقیاس + جابه‌جایی) که نقاط مبدأ را
+     * روی قالب استاندارد ArcFace می‌نشاند.
+     */
+    private fun similarityTransform(src: Array<FloatArray>, dst: Array<FloatArray>): FloatArray? {
+        if (src.size != dst.size || src.isEmpty()) return null
+        var srcMeanX = 0.0
+        var srcMeanY = 0.0
+        var dstMeanX = 0.0
+        var dstMeanY = 0.0
+        for (index in src.indices) {
+            srcMeanX += src[index][0]
+            srcMeanY += src[index][1]
+            dstMeanX += dst[index][0]
+            dstMeanY += dst[index][1]
+        }
+        val count = src.size.toDouble()
+        srcMeanX /= count
+        srcMeanY /= count
+        dstMeanX /= count
+        dstMeanY /= count
+        var denominator = 0.0
+        var numeratorA = 0.0
+        var numeratorB = 0.0
+        for (index in src.indices) {
+            val sx = src[index][0] - srcMeanX
+            val sy = src[index][1] - srcMeanY
+            val dx = dst[index][0] - dstMeanX
+            val dy = dst[index][1] - dstMeanY
+            denominator += sx * sx + sy * sy
+            numeratorA += dx * sx + dy * sy
+            numeratorB += dy * sx - dx * sy
+        }
+        if (denominator < 1e-6) return null
+        val a = (numeratorA / denominator).toFloat()
+        val b = (numeratorB / denominator).toFloat()
+        val tx = (dstMeanX - (a * srcMeanX - b * srcMeanY)).toFloat()
+        val ty = (dstMeanY - (b * srcMeanX + a * srcMeanY)).toFloat()
+        return floatArrayOf(a, -b, tx, b, a, ty, 0f, 0f, 1f)
     }
 
     private fun normalize(values: FloatArray): Boolean {
@@ -161,12 +342,21 @@ class FaceEmbedder(private val context: Context) : Closeable {
     }
 
     companion object {
-        private const val MODEL_ASSET = "models/facenet_512.tflite"
-        private const val MODEL_FILE = "models/facenet_512.tflite"
-        private const val INPUT_SIZE = 160
-        private const val TARGET_EYE_DISTANCE_RATIO = 0.28f
-        private const val EYE_LINE_RATIO = 0.38f
-        private const val FALLBACK_CROP_MARGIN = 1.35f
+        private const val MODEL_ASSET = "models/arcface_r100_int8.tflite"
+        private const val MODEL_FILE = "models/arcface_r100_int8.tflite"
+        private const val MODEL_EXPECTED_BYTES = 65_882_880L
+        private const val INPUT_SIZE = 112
+        private const val OUTPUT_DIMENSIONS = FACE_EMBEDDING_DIMENSIONS
         private const val MIN_EYE_DISTANCE = 4f
+        private const val FALLBACK_CROP_MARGIN = 1.35f
+
+        /** قالب استاندارد ArcFace 112×112 برای پنج نقطه: دو چشم، نوک بینی، دو گوشهٔ دهان. */
+        private val REFERENCE_5_POINTS = arrayOf(
+            floatArrayOf(38.2946f, 51.6963f),
+            floatArrayOf(73.5318f, 51.5014f),
+            floatArrayOf(56.0252f, 71.7366f),
+            floatArrayOf(41.5493f, 92.3655f),
+            floatArrayOf(70.7299f, 92.2041f)
+        )
     }
 }

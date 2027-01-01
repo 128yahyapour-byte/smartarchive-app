@@ -1593,7 +1593,7 @@ private fun MediaTimeline(
                     verticalAlignment = Alignment.CenterVertically,
                     contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp)
                 ) {
-                    itemsIndexed(item.entries, key = { _, entry -> entry.uri }) { index, entry ->
+                    itemsIndexed(item.entries, key = { index, entry -> "gallery-$index-${entry.uri}" }) { index, entry ->
                         MediaCard(
                             entry = entry,
                             onClick = { onOpen(entry) },
@@ -2766,7 +2766,7 @@ private fun SearchView(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(results, key = { it.entry.uri }) { result ->
+                itemsIndexed(results, key = { index, result -> "search-$index-${result.entry.uri}" }) { _, result ->
                     SearchResultCard(
                         result = result,
                         onOpen = { onOpen(result.entry) },
@@ -3065,7 +3065,7 @@ private fun VideoScenesView(
             videosLoading = true
             try {
                 val page = loadVideos(videos.size)
-                videos = videos + page.videos
+                videos = (videos + page.videos).distinctBy { it.media.uri }
                 videosHasMore = page.hasMore
             } finally {
                 videosLoading = false
@@ -3127,7 +3127,7 @@ private fun VideoScenesView(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(videos, key = { it.media.uri }) { video ->
+                        itemsIndexed(videos, key = { index, video -> "scene-video-$index-${video.media.uri}" }) { _, video ->
                             VideoSceneVideoCard(video = video, onClick = { selectedVideo = video })
                         }
                         if (videosHasMore) {

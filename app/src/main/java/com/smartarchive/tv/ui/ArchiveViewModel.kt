@@ -422,7 +422,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 _state.update { state ->
                     if (state.searchCriteria == criteria) {
                         state.copy(
-                            searchResults = page.results,
+                            searchResults = page.results.distinctBy { it.entry.uri },
                             searchHasMore = page.hasMore,
                             searchLoading = false
                         )
@@ -447,7 +447,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 _state.update { state ->
                     if (state.searchCriteria == current.searchCriteria) {
                         state.copy(
-                            searchResults = state.searchResults + page.results,
+                            searchResults = (state.searchResults + page.results).distinctBy { it.entry.uri },
                             searchHasMore = page.hasMore && page.results.isNotEmpty()
                         )
                     } else {

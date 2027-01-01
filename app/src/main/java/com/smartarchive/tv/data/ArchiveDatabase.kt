@@ -1022,7 +1022,10 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             ContentValues().apply {
                 put("face_count", faceCount)
                 put("faces_indexed", 1)
-                put("face_embedding_model", FACE_EMBEDDING_MODEL_VERSION)
+                // اگر برای بعضی چهره‌ها بردار هویت ساخته نشود (کمبود حافظه یا خطای موتور)
+                // نسخهٔ مدل صفر می‌ماند تا این فایل در دور بعدی دوباره تحلیل شود.
+                val allEmbedded = detections.isEmpty() || detections.all { it.embedding != null }
+                put("face_embedding_model", if (allEmbedded) FACE_EMBEDDING_MODEL_VERSION else 0)
             },
             "uri=?",
             arrayOf(uri)

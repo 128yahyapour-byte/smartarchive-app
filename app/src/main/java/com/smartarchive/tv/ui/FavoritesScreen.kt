@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -67,7 +67,7 @@ fun FavoritesView(
 
     LaunchedEffect(favoriteCount) {
         val page = loadFavorites(0)
-        entries = page.entries
+        entries = page.entries.distinctBy { it.uri }
         hasMore = page.hasMore
     }
     fun loadMore() {
@@ -76,7 +76,7 @@ fun FavoritesView(
         scope.launch {
             try {
                 val page = loadFavorites(entries.size)
-                entries = entries + page.entries
+                entries = (entries + page.entries).distinctBy { it.uri }
                 hasMore = page.hasMore
             } finally {
                 loadingMore = false
@@ -131,7 +131,7 @@ fun FavoritesView(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(entries, key = { it.uri }) { entry ->
+                itemsIndexed(entries, key = { index, entry -> "favorite-$index-${entry.uri}" }) { _, entry ->
                     FavoriteCard(entry = entry, onClick = { onOpen(entry) })
                 }
                 if (hasMore) {

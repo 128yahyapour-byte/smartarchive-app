@@ -42,12 +42,12 @@ class MediaAnalyzer(private val context: Context) : Closeable {
     private val detectorLazy = lazy {
         FaceDetection.getClient(
             FaceDetectorOptions.Builder()
-                // حالت سریع برای تلویزیون‌های کم‌حافظه مناسب‌تر است و تشخیص چهره را
-                // در آرشیوهای بزرگ (ده‌ها هزار عکس) چند برابر سریع‌تر پیش می‌برد.
-                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                // حالت دقیق + نشانه‌های کامل صورت (دو چشم، بینی، گوشه‌های دهان) برای هم‌ترازی
+                // استاندارد ArcFace و بیشترین دقت در عکس‌های گروهی و چهره‌های کوچک.
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
                 .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
-                .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
-                .setMinFaceSize(0.05f)
+                .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+                .setMinFaceSize(0.03f)
                 .build()
         )
     }
@@ -207,7 +207,7 @@ class MediaAnalyzer(private val context: Context) : Closeable {
     }
 
     private fun detectFaces(bitmap: Bitmap): List<DetectedFace> {
-        return Tasks.await(detector.process(InputImage.fromBitmap(bitmap, 0)), 25, TimeUnit.SECONDS)
+        return Tasks.await(detector.process(InputImage.fromBitmap(bitmap, 0)), 60, TimeUnit.SECONDS)
             .mapNotNull { face ->
                 val bounds = face.boundingBox
                 val leftPx = bounds.left.coerceIn(0, bitmap.width)
@@ -222,7 +222,18 @@ class MediaAnalyzer(private val context: Context) : Closeable {
                 val bottom = bottomPx.toFloat() / bitmap.height
                 val leftEye = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
                 val rightEye = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
-                val embedding = embedder.embed(bitmap, RectF(bounds), leftEye, rightEye)
+                val nose = face.getLandmark(FaceLandmark.NOSE_BASE)?.position
+                val mouthLeft = face.getLandmark(FaceLandmark.MOUTH_LEFT)?.position
+                val mouthRight = face.getLandmark(FaceLandmark.MOUTH_RIGHT)?.position
+                val embedding = embedder.embed(
+                    bitmap,
+                    RectF(bounds),
+                    leftEye,
+                    rightEye,
+                    nose,
+                    mouthLeft,
+                    mouthRight
+                )
                 DetectedFace(
                     left = left,
                     top = top,
@@ -490,10 +501,10 @@ class MediaAnalyzer(private val context: Context) : Closeable {
     }
 
     companion object {
-        private const val MAX_IMAGE_SIDE = 1024
-        private const val MAX_VIDEO_SIDE = 960
+        private const val MAX_IMAGE_SIDE = 2048
+        private const val MAX_VIDEO_SIDE = 1280
         private val VIDEO_FRAME_FRACTIONS = listOf(0.15f, 0.50f, 0.85f)
-        private const val VIDEO_FACE_MATCH_SIMILARITY = 0.78f
+        private const val VIDEO_FACE_MATCH_SIMILARITY = 0.55f
         private const val VIDEO_FACE_MATCH_IOU = 0.40f
     }
 }

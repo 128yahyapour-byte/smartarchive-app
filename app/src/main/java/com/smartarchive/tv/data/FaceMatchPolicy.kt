@@ -11,12 +11,14 @@ import kotlin.math.sqrt
  * of Android so thresholds, age-gap relaxation, and geometry gating can be unit tested.
  */
 object FaceMatchPolicy {
-    const val BASE_STRONG_SIMILARITY = 0.72f
-    const val BASE_POSSIBLE_SIMILARITY = 0.60f
-    const val STRONG_RELAXATION_PER_YEAR = 0.0035f
-    const val POSSIBLE_RELAXATION_PER_YEAR = 0.0055f
-    const val MAX_STRONG_RELAXATION = 0.035f
-    const val MAX_POSSIBLE_RELAXATION = 0.055f
+    // آستانه‌های کسینوسی برای بردارهای ArcFace R100 (MS1MV3) کوانتایز؛ سخت‌گیرانه‌تر از
+    // مدل FaceNet قبلی‌اند تا ادغام اشتباه افراد کم شود و بازبینی دستی همیشه ممکن بماند.
+    const val BASE_STRONG_SIMILARITY = 0.56f
+    const val BASE_POSSIBLE_SIMILARITY = 0.42f
+    const val STRONG_RELAXATION_PER_YEAR = 0.004f
+    const val POSSIBLE_RELAXATION_PER_YEAR = 0.006f
+    const val MAX_STRONG_RELAXATION = 0.04f
+    const val MAX_POSSIBLE_RELAXATION = 0.06f
     const val RELAXED_MISSING_GEOMETRY_MARGIN = 0.01f
     const val GEOMETRY_SCALE = 0.40f
     const val MIN_RELAXED_GEOMETRY_SIMILARITY = 0.62f

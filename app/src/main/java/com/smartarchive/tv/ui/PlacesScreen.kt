@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -114,10 +115,10 @@ fun PlacesView(
             suggestionsHasMore = false
         } else {
             val mediaPage = loadPlaceMedia(placeId, 0)
-            placeMedia = mediaPage.entries
+            placeMedia = mediaPage.entries.distinctBy { it.uri }
             placeMediaHasMore = mediaPage.hasMore
             val suggestionPage = loadPlaceSuggestions(placeId, 0)
-            suggestions = suggestionPage.suggestions
+            suggestions = suggestionPage.suggestions.distinctBy { it.mediaUri }
             suggestionsHasMore = suggestionPage.hasMore
         }
     }
@@ -128,7 +129,7 @@ fun PlacesView(
         scope.launch {
             try {
                 val page = loadPlaces(places.size)
-                places = places + page.places
+                places = (places + page.places).distinctBy { it.id }
                 placesHasMore = page.hasMore
             } finally {
                 placesLoading = false
@@ -141,7 +142,7 @@ fun PlacesView(
         if (placeMediaHasMore) {
             scope.launch {
                 val page = loadPlaceMedia(placeId, placeMedia.size)
-                placeMedia = placeMedia + page.entries
+                placeMedia = (placeMedia + page.entries).distinctBy { it.uri }
                 placeMediaHasMore = page.hasMore
             }
         }
@@ -216,7 +217,7 @@ fun PlacesView(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(places, key = { it.id }) { place ->
+                    itemsIndexed(places, key = { index, place -> "place-$index-${place.id}" }) { _, place ->
                         PlaceCard(place = place, onClick = { selectedPlace = place })
                     }
                     if (placesHasMore) {
@@ -265,7 +266,7 @@ fun PlacesView(
                             )
                         }
                     }
-                    items(placeMedia, key = { it.uri }) { entry ->
+                    itemsIndexed(placeMedia, key = { index, entry -> "place-media-$index-${entry.uri}" }) { _, entry ->
                         PlaceMediaCard(entry = entry, suggested = false, onOpen = { onOpen(entry) })
                     }
                     if (suggestions.isNotEmpty()) {
@@ -277,7 +278,7 @@ fun PlacesView(
                                 fontWeight = FontWeight.Medium
                             )
                         }
-                        items(suggestions, key = { it.mediaUri }) { suggestion ->
+                        itemsIndexed(suggestions, key = { index, suggestion -> "suggestion-$index-${suggestion.mediaUri}" }) { _, suggestion ->
                             PlaceSuggestionCard(
                                 suggestion = suggestion,
                                 onAccept = {
