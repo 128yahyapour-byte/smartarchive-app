@@ -85,7 +85,11 @@ class ClipRenderWorker(
         }
 
         database.updateClipJobProgress(jobId, 2, "ساخت نقشهٔ برش")
-        val cuts = CutPlanner.plan(config, items, analysis)
+        val cuts = if (config.manualCuts.isNotEmpty()) {
+            config.manualCuts
+        } else {
+            CutPlanner.plan(config, items, analysis)
+        }
 
         var outputUri: Uri? = null
         var pendingMediaStore = false

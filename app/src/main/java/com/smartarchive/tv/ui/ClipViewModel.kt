@@ -68,7 +68,7 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
                 if (draft.first.musicUri.isNotBlank() && draft.first.beatSync) {
                     analyzeMusicInternal(draft.first, fromCacheOnly = true)
                 }
-                rebuildPlan()
+                rebuildPlan(resetManualCuts = false)
             }
         }
     }
@@ -375,7 +375,7 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
-                rebuildPlan()
+                rebuildPlan(resetManualCuts = !fromCacheOnly)
             } catch (error: Exception) {
                 _state.update {
                     it.copy(beatLoading = false, beatMessage = error.message ?: "تحلیل آهنگ انجام نشد")
@@ -393,10 +393,16 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------- نقشهٔ برش ----------
 
-    fun rebuildPlan() {
+    fun rebuildPlan(resetManualCuts: Boolean = true) {
         _state.update { state ->
-            val cuts = CutPlanner.plan(state.draft, state.items, state.beat)
-            state.copy(cuts = cuts)
+            val manual = if (!resetManualCuts) state.draft.manualCuts else emptyList()
+            val cuts = if (manual.isNotEmpty()) {
+                manual
+            } else {
+                CutPlanner.plan(state.draft, state.items, state.beat)
+            }
+            val draft = if (resetManualCuts) state.draft.copy(manualCuts = emptyList()) else state.draft
+            state.copy(cuts = cuts, draft = draft)
         }
     }
 
@@ -424,7 +430,7 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
                 cuts[i] = cuts[i].copy(startMs = time)
                 time += cuts[i].durationMs
             }
-            state.copy(cuts = cuts)
+            state.copy(cuts = cuts, draft = state.draft.copy(manualCuts = cuts.toList()))
         }
         saveDraft()
     }
@@ -435,7 +441,7 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
             if (cutIndex in cuts.indices) {
                 cuts[cutIndex] = cuts[cutIndex].copy(transitionIn = transition)
             }
-            state.copy(cuts = cuts)
+            state.copy(cuts = cuts, draft = state.draft.copy(manualCuts = cuts.toList()))
         }
         saveDraft()
     }

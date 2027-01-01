@@ -146,7 +146,9 @@ data class ClipConfig(
     val letterbox: Boolean = true,
     val captions: ClipCaptions = ClipCaptions(),
     val destinationTreeUri: String = "",
-    val destinationLabel: String = ""
+    val destinationLabel: String = "",
+    /** برش‌های دستی تدوین‌شده در خط زمان؛ اگر خالی باشد نقشهٔ برش در زمان ساخت محاسبه می‌شود. */
+    val manualCuts: List<ClipCut> = emptyList()
 ) {
     fun toJson(): String = JSONObject().apply {
         put("sourceKind", source.kind)
@@ -185,6 +187,11 @@ data class ClipConfig(
         put("captions", captions.toJson())
         put("destinationTreeUri", destinationTreeUri)
         put("destinationLabel", destinationLabel)
+        if (manualCuts.isNotEmpty()) {
+            put("manualCuts", JSONArray().apply {
+                manualCuts.forEach { put(JSONObject(it.toJson())) }
+            })
+        }
     }.toString()
 
     companion object {
@@ -232,7 +239,12 @@ data class ClipConfig(
                 letterbox = root.optBoolean("letterbox", true),
                 captions = captions,
                 destinationTreeUri = root.optString("destinationTreeUri"),
-                destinationLabel = root.optString("destinationLabel")
+                destinationLabel = root.optString("destinationLabel"),
+                manualCuts = root.optJSONArray("manualCuts")?.let { array ->
+                    (0 until array.length()).mapNotNull { index ->
+                        array.optJSONObject(index)?.let { item -> ClipCut.fromJson(item.toString()) }
+                    }
+                } ?: emptyList()
             )
         } catch (_: Exception) {
             ClipConfig()
@@ -302,6 +314,8 @@ data class ClipCut(
     fun toJson(): String = JSONObject().apply {
         put("itemIndex", itemIndex)
         put("mediaUri", mediaUri)
+        put("name", name)
+        put("isVideo", isVideo)
         put("startMs", startMs)
         put("durationMs", durationMs)
         put("transitionIn", transitionIn.name)
