@@ -28,10 +28,11 @@ class ArchiveWorker(
         }
 
         return try {
+            if (!database.heavyProcessingEnabled()) return Result.success()
             // ۱) فهرست‌سازی: پوشه‌های SAF و دسته‌های بزرگ MediaStore، حداکثر یک‌سوم زمان این گردش.
             // دسته‌ها بزرگ‌تر شده‌اند تا یافتن ۸۸ هزار عکس چند دقیقه طول بکشد، نه چند ساعت.
             var scanning = true
-            while (scanning && System.nanoTime() < scanDeadline) {
+            while (scanning && !isStopped && database.heavyProcessingEnabled() && System.nanoTime() < scanDeadline) {
                 scanning = false
                 val directory = database.nextUnscannedDirectory()
                 if (directory != null) {
@@ -63,7 +64,7 @@ class ArchiveWorker(
             // بسیار بزرگ به‌جای چند هفته، در چند ساعت تحلیل شوند.
             var consecutiveIoFailures = 0
             var analyzerInitFailed = false
-            while (System.nanoTime() < overallDeadline) {
+            while (!isStopped && database.heavyProcessingEnabled() && System.nanoTime() < overallDeadline) {
                 val item = database.nextUnanalyzed() ?: break
                 val activeAnalyzer = try {
                     currentAnalyzer()
@@ -118,7 +119,8 @@ class ArchiveWorker(
             }
 
             // ۳) صحنه‌های ویدیو و مشابه‌ها در زمان باقی‌مانده.
-            if (System.nanoTime() < overallDeadline &&
+            if (!isStopped && database.heavyProcessingEnabled() &&
+                System.nanoTime() < overallDeadline &&
                 !database.isVideoSceneProcessingPaused() && database.nextVideoSceneTask() != null
             ) {
                 analysisStep = true
@@ -131,20 +133,20 @@ class ArchiveWorker(
                     deferForThermal = VideoSceneIndexer.isThermallySevere(applicationContext)
                 }
             }
-            if (System.nanoTime() < overallDeadline) {
+            if (!isStopped && database.heavyProcessingEnabled() && System.nanoTime() < overallDeadline) {
                 database.nextSimilarityMediaTask()?.let { task ->
                     analysisStep = true
                     SimilarityIndexer(applicationContext, database).processMedia(task)
                 }
             }
-            if (System.nanoTime() < overallDeadline) {
+            if (!isStopped && database.heavyProcessingEnabled() && System.nanoTime() < overallDeadline) {
                 database.nextSimilaritySceneTask()?.let { task ->
                     analysisStep = true
                     SimilarityIndexer(applicationContext, database).processScene(task)
                 }
             }
 
-            if (database.hasPendingWork()) {
+            if (!isStopped && database.heavyProcessingEnabled() && database.hasPendingWork()) {
                 ArchiveScheduler.enqueueNextBatch(applicationContext, analysisStep, deferForThermal)
             }
             Result.success()

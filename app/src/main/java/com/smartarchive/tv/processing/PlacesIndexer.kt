@@ -27,15 +27,20 @@ class PlacesWorker(
         val startedAt = System.nanoTime()
         val deadline = startedAt + WORK_BUDGET_NS
         try {
-            while (System.nanoTime() < deadline && database.pendingPlacesWork()) {
+            if (!database.heavyProcessingEnabled()) return Result.success()
+            while (!isStopped && database.heavyProcessingEnabled() &&
+                System.nanoTime() < deadline && database.pendingPlacesWork()
+            ) {
                 if (!step(database)) break
             }
-            if (database.pendingPlacesWork()) {
+            if (!isStopped && database.heavyProcessingEnabled() && database.pendingPlacesWork()) {
                 PlacesScheduler.enqueueNextBatch(applicationContext)
             }
         } catch (error: Exception) {
             // Retry later; checkpoints survive in the database.
-            PlacesScheduler.enqueueNextBatch(applicationContext, retry = true)
+            if (database.heavyProcessingEnabled()) {
+                PlacesScheduler.enqueueNextBatch(applicationContext, retry = true)
+            }
         } finally {
             database.close()
         }
@@ -207,5 +212,11 @@ object PlacesScheduler {
             .build()
         androidx.work.WorkManager.getInstance(context.applicationContext)
             .enqueueUniqueWork(UNIQUE_WORK_NAME, androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+    }
+
+    fun cancel(context: Context) {
+        runCatching {
+            androidx.work.WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+        }
     }
 }

@@ -18,14 +18,17 @@ class MemoriesWorker(
         val database = ArchiveDatabase(applicationContext)
         try {
             if (database.memoriesPendingCount() == 0) return Result.success()
+            if (!database.heavyProcessingEnabled()) return Result.success()
             database.nextMemoriesBatch(BATCH).forEach { (uri, dateTaken) ->
                 database.markMemoriesScanned(uri, dateTaken)
             }
-            if (database.memoriesPendingCount() > 0) {
+            if (database.heavyProcessingEnabled() && database.memoriesPendingCount() > 0) {
                 MemoriesScheduler.enqueueNextBatch(applicationContext)
             }
         } catch (error: Exception) {
-            MemoriesScheduler.enqueueNextBatch(applicationContext, retry = true)
+            if (database.heavyProcessingEnabled()) {
+                MemoriesScheduler.enqueueNextBatch(applicationContext, retry = true)
+            }
         } finally {
             database.close()
         }
@@ -56,5 +59,11 @@ object MemoriesScheduler {
             .build()
         androidx.work.WorkManager.getInstance(context.applicationContext)
             .enqueueUniqueWork(UNIQUE_WORK_NAME, androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+    }
+
+    fun cancel(context: Context) {
+        runCatching {
+            androidx.work.WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+        }
     }
 }

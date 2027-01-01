@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -92,6 +93,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -278,7 +280,11 @@ fun ArchiveScreen(
     loadCleanupRuns: suspend (Int) -> CleanupRunsPage,
     loadCleanupRunFiles: suspend (Long, Int) -> CleanupFileStatusPage,
     onOpenCleanupHistory: () -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onStartScanAndProcessing: () -> Unit,
+    onStartHeavyProcessing: () -> Unit,
+    onStopHeavyProcessing: () -> Unit,
+    onRefreshProcessingProgress: () -> Unit
 ) {
     var section by remember { mutableStateOf(ArchiveSection.Gallery) }
     val showCollections = section == ArchiveSection.Collections
@@ -310,7 +316,23 @@ fun ArchiveScreen(
     var selectedMediaPositionMs by remember { mutableStateOf(0L) }
     var showCreateCollection by remember { mutableStateOf(false) }
     var collectionTarget by remember { mutableStateOf<MediaEntry?>(null) }
+    var processingMode by remember { mutableStateOf(false) }
     val contentFocus = remember { FocusRequester() }
+
+    fun enterProcessingMode() {
+        onStartHeavyProcessing()
+        processingMode = true
+    }
+
+    fun startScanAndProcessingMode() {
+        onStartScanAndProcessing()
+        processingMode = true
+    }
+
+    fun stopProcessingMode() {
+        processingMode = false
+        onStopHeavyProcessing()
+    }
 
     fun openMedia(entry: MediaEntry, positionMs: Long = 0L) {
         selectedMediaPositionMs = positionMs.coerceAtLeast(0L)
@@ -339,7 +361,7 @@ fun ArchiveScreen(
     }
 
     var dismissedVersion by remember { mutableStateOf("") }
-    if (state.updatePhase == "available" && !showSettings && slideshowSource == null &&
+    if (state.updatePhase == "available" && !processingMode && !showSettings && slideshowSource == null &&
         dismissedVersion != state.updateVersionName) {
         AlertDialog(
             onDismissRequest = { dismissedVersion = state.updateVersionName },
@@ -359,6 +381,12 @@ fun ArchiveScreen(
     }
     LaunchedEffect(Unit) {
         if (state.updatePhase == "idle") onCheckAppUpdate()
+    }
+    LaunchedEffect(processingMode) {
+        while (processingMode) {
+            onRefreshProcessingProgress()
+            delay(2_000)
+        }
     }
     LaunchedEffect(currentCollection?.id) {
         val collectionId = currentCollection?.id
@@ -426,6 +454,9 @@ fun ArchiveScreen(
         else -> {
             headerTitle = section.title
             headerSubtitle = when {
+                !state.heavyProcessingEnabled &&
+                    (state.counts.pendingScan + state.counts.pendingAnalysis) > 0 ->
+                    "پردازش موقتاً متوقف است · برای ادامه «حالت پردازش» را انتخاب کن"
                 state.scanningSourceLabel.isNotBlank() ->
                     "در حال فهرست‌سازی «${state.scanningSourceLabel}» · ${state.counts.pendingScan} پوشه مانده"
                 state.counts.pendingAnalysis > 0 ->
@@ -447,7 +478,8 @@ fun ArchiveScreen(
                 onSelect = ::selectSection,
                 mediaCount = state.counts.media,
                 pendingCount = state.counts.pendingScan + state.counts.pendingAnalysis,
-                scanning = state.scanningSourceLabel.isNotBlank()
+                scanning = state.scanningSourceLabel.isNotBlank(),
+                processingPaused = !state.heavyProcessingEnabled
             )
             Column(
                 modifier = Modifier
@@ -487,9 +519,9 @@ fun ArchiveScreen(
                                 dense = true
                             )
                             TvButton(
-                                text = "بازخوانی",
-                                onClick = onRefresh,
-                                style = TvButtonStyle.Ghost,
+                                text = if (state.heavyProcessingEnabled) "حالت پردازش" else "شروع پردازش",
+                                onClick = { enterProcessingMode() },
+                                style = TvButtonStyle.Primary,
                                 dense = true
                             )
                         }
@@ -761,7 +793,7 @@ fun ArchiveScreen(
                         scanning = state.scanningSourceLabel.isNotBlank(),
                         onRequestPermission = onRequestMediaPermission,
                         onChooseFolder = onChooseFolder,
-                        onStartIndexing = onStartIndexing,
+                        onStartScanAndProcess = { startScanAndProcessingMode() },
                         onRefresh = onRefresh,
                         focusRequester = contentFocus
                     )
@@ -871,6 +903,14 @@ fun ArchiveScreen(
             onDismiss = { slideshowSource = null }
         )
     }
+
+    if (processingMode) {
+        ProcessingModeOverlay(
+            state = state,
+            onStop = { stopProcessingMode() },
+            onContinueInBackground = { processingMode = false }
+        )
+    }
 }
 
 private enum class ArchiveSection(
@@ -904,12 +944,179 @@ private enum class ArchiveSection(
 }
 
 @Composable
+private fun ProcessingModeOverlay(
+    state: ArchiveUiState,
+    onStop: () -> Unit,
+    onContinueInBackground: () -> Unit
+) {
+    val view = LocalView.current
+    val stopFocus = remember { FocusRequester() }
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+    LaunchedEffect(Unit) {
+        delay(180)
+        runCatching { stopFocus.requestFocus() }
+    }
+    val pendingScan = state.counts.pendingScan
+    val pendingAnalysis = state.counts.pendingAnalysis
+    val scanning = state.scanningSourceLabel.isNotBlank()
+    val hasPending = scanning || pendingScan > 0 || pendingAnalysis > 0
+    Dialog(
+        onDismissRequest = { },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF07101D), AppBackground, Color(0xFF04070C))
+                    )
+                )
+                .padding(horizontal = 32.dp, vertical = 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AppCard(
+                modifier = Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth(),
+                shape = RoundedCornerShape(28.dp),
+                borderColor = AppAccent.copy(alpha = 0.35f),
+                background = Brush.verticalGradient(listOf(AppSurface, AppBackgroundAlt))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 30.dp, vertical = 26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            color = AppAccent,
+                            strokeWidth = 4.dp,
+                            trackColor = AppBorder,
+                            modifier = Modifier.size(84.dp)
+                        )
+                        Image(
+                            painter = painterResource(R.drawable.ic_archive),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(AppAccent),
+                            modifier = Modifier.size(34.dp),
+                            contentScale = ContentScale.Fit
+                        )
+                    }
+                    Text(
+                        text = "نرم‌افزار در حال پردازش است",
+                        color = AppText,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "برای اینکه اسکن و تحلیل با تمام سرعت انجام شود، بخش‌های برنامه موقتاً قفل شده‌اند و برنامه‌های پس‌زمینهٔ دستگاه بسته شده‌اند.",
+                        color = AppMuted,
+                        fontSize = 14.sp,
+                        lineHeight = 22.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        StatusPill(
+                            text = "${toPersianDigits(state.counts.media.toString())} رسانه",
+                            dotColor = AppAccent,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatusPill(
+                            text = if (pendingAnalysis > 0) {
+                                "${toPersianDigits(pendingAnalysis.toString())} در صف تحلیل"
+                            } else {
+                                "تحلیل کامل"
+                            },
+                            dotColor = if (pendingAnalysis > 0) AppGold else AppAccent,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatusPill(
+                            text = if (pendingScan > 0) {
+                                "${toPersianDigits(pendingScan.toString())} منبع در صف اسکن"
+                            } else {
+                                "اسکن کامل"
+                            },
+                            dotColor = if (pendingScan > 0) AppGold else AppAccent,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    when {
+                        scanning -> Text(
+                            text = "در حال فهرست‌سازی «${state.scanningSourceLabel}» · ${toPersianDigits(pendingScan.toString())} پوشه مانده",
+                            color = AppAccent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center
+                        )
+                        hasPending -> Text(
+                            text = "پردازش در پس‌زمینه ادامه دارد؛ چهره‌ها و برچسب‌ها به‌تدریج آماده می‌شوند.",
+                            color = AppMuted,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        else -> Text(
+                            text = "همهٔ کارهای سنگین تمام شده‌اند؛ می‌توانید از حالت پردازش خارج شوید.",
+                            color = AppAccent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TvButton(
+                            text = "توقف پردازش و خروج",
+                            onClick = onStop,
+                            style = TvButtonStyle.Primary,
+                            focusRequester = stopFocus,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TvButton(
+                            text = "خروج و ادامه در پس‌زمینه",
+                            onClick = onContinueInBackground,
+                            style = TvButtonStyle.Secondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text(
+                        text = "با «توقف پردازش» کارهای سنگین کاملاً متوقف می‌شوند تا هنگام استفاده از برنامه، سرعت دستگاه حفظ شود.",
+                        color = AppMuted.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AppNavigationRail(
     selected: ArchiveSection,
     onSelect: (ArchiveSection) -> Unit,
     mediaCount: Int,
     pendingCount: Int,
-    scanning: Boolean
+    scanning: Boolean,
+    processingPaused: Boolean
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(selected) {
@@ -965,17 +1172,18 @@ private fun AppNavigationRail(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(if (scanning) AppGold else AppAccent)
+                        .background(if (scanning || pendingCount > 0) AppGold else AppAccent)
                 )
                 Text("$mediaCount رسانه", color = AppText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
             Text(
                 text = when {
                     scanning -> "در حال فهرست‌سازی…"
+                    processingPaused && pendingCount > 0 -> "پردازش موقتاً متوقف است"
                     pendingCount > 0 -> "$pendingCount مورد در صف تحلیل"
                     else -> "محلی و خصوصی"
                 },
-                color = if (pendingCount > 0) AppGold else AppMuted,
+                color = if (pendingCount > 0 || scanning) AppGold else AppMuted,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1209,7 +1417,7 @@ private fun GalleryOnboardingState(
     scanning: Boolean,
     onRequestPermission: () -> Unit,
     onChooseFolder: () -> Unit,
-    onStartIndexing: () -> Unit,
+    onStartScanAndProcess: () -> Unit,
     onRefresh: () -> Unit,
     focusRequester: FocusRequester? = null
 ) {
@@ -1310,8 +1518,8 @@ private fun GalleryOnboardingState(
                         focusRequester = focusRequester
                     )
                     else -> TvButton(
-                        text = if (scanning || counts.pendingScan > 0) "ادامهٔ فهرست‌سازی آرشیو" else "شروع فهرست‌سازی آرشیو",
-                        onClick = onStartIndexing,
+                        text = if (scanning || counts.pendingScan > 0) "ادامهٔ فهرست‌سازی و پردازش" else "شروع فهرست‌سازی و پردازش",
+                        onClick = onStartScanAndProcess,
                         focusRequester = focusRequester
                     )
                 }

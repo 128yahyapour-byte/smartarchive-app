@@ -61,6 +61,7 @@ import com.smartarchive.tv.processing.AutoBackupScheduler
 import com.smartarchive.tv.processing.BackupRestore
 import com.smartarchive.tv.processing.BackupScheduler
 import com.smartarchive.tv.processing.CameraScheduler
+import com.smartarchive.tv.processing.DeviceBooster
 import com.smartarchive.tv.processing.DriveHealth
 import com.smartarchive.tv.processing.MemoriesScheduler
 import com.smartarchive.tv.processing.DuplicateCleanup
@@ -81,6 +82,7 @@ import java.util.concurrent.CancellationException
 data class ArchiveUiState(
     val isInitialLoading: Boolean = true,
     val loadError: String = "",
+    val heavyProcessingEnabled: Boolean = true,
     val media: List<MediaEntry> = emptyList(),
     val mediaTimeline: List<MediaTimelineItem> = emptyList(),
     val mediaHasMore: Boolean = false,
@@ -173,6 +175,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         val autoBackupIntervalDays: Int
         val treeSources: List<Pair<String, String>>
         val backup: BackupState
+        val heavyProcessingEnabled: Boolean
         try {
             firstPage = database.mediaPage(limit = MEDIA_PAGE_SIZE)
             collections = database.collections()
@@ -185,6 +188,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             autoBackupIntervalDays = database.autoBackupIntervalDays()
             treeSources = database.folderSources()
             backup = database.backupState()
+            heavyProcessingEnabled = database.heavyProcessingEnabled()
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -233,7 +237,8 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                     autoBackupEnabled = autoBackupEnabled,
                     autoBackupIntervalDays = autoBackupIntervalDays,
                     treeSources = treeSources,
-                    backup = backup
+                    backup = backup,
+                    heavyProcessingEnabled = heavyProcessingEnabled
                 )
             }
         }
@@ -266,6 +271,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             val scanningSourceLabel = when {
+                !heavyProcessingEnabled -> ""
                 counts.pendingScan <= 0 -> ""
                 else -> {
                     val scanningUri = database.nextUnscannedSource()
@@ -509,13 +515,17 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
     fun resumeConfiguredSources() {
         viewModelScope.launch(Dispatchers.IO) {
             refreshMutex.withLock { refreshInternal(resetMedia = true) }
-            if (database.hasSources()) ArchiveScheduler.schedule(getApplication())
+            val processingEnabled = database.heavyProcessingEnabled()
+            if (processingEnabled && database.hasSources()) {
+                ArchiveScheduler.schedule(getApplication())
+            }
             if (_state.value.backup.isActive) BackupScheduler.schedule(getApplication())
-            if (_state.value.placeProgress.isWorking || database.pendingPlacesWork()) {
+            if (processingEnabled && (_state.value.placeProgress.isWorking || database.pendingPlacesWork())) {
                 PlacesScheduler.schedule(getApplication())
             }
             if (database.arrangeConfirmedPlan() != null) ArrangeScheduler.schedule(getApplication())
-            if (_state.value.camerasPending > 0) CameraScheduler.schedule(getApplication())
+            if (processingEnabled && _state.value.camerasPending > 0) CameraScheduler.schedule(getApplication())
+            if (processingEnabled && database.memoriesPendingCount() > 0) MemoriesScheduler.schedule(getApplication())
         }
     }
 
@@ -524,8 +534,29 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             database.addMediaStoreSource()
             val hadMedia = runCatching { database.counts().media > 0 }.getOrDefault(false)
             if (!hadMedia) database.resetScanCheckpoints()
-            ArchiveScheduler.schedule(getApplication())
+            if (database.heavyProcessingEnabled()) ArchiveScheduler.schedule(getApplication())
             refresh()
+        }
+    }
+
+    /** شروع هم‌زمان فهرست‌سازی رسانه‌های دستگاه و حالت پردازش سنگین (از صفحهٔ خوش‌آمدگویی). */
+    fun startScanAndProcessing() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                database.setHeavyProcessingEnabled(true)
+                _state.update { it.copy(heavyProcessingEnabled = true) }
+                database.addMediaStoreSource()
+                val hadMedia = runCatching { database.counts().media > 0 }.getOrDefault(false)
+                if (!hadMedia) database.resetScanCheckpoints()
+                DeviceBooster.freeBackgroundApps(getApplication())
+                DeviceBooster.boostCurrentProcess()
+                ArchiveScheduler.schedule(getApplication())
+                if (database.pendingPlacesWork()) PlacesScheduler.schedule(getApplication())
+                if (database.camerasPendingCount() > 0) CameraScheduler.schedule(getApplication())
+                if (database.memoriesPendingCount() > 0) MemoriesScheduler.schedule(getApplication())
+                refresh()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -533,6 +564,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
     fun startInitialMediaScanIfNeeded() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                if (!database.heavyProcessingEnabled()) return@launch
                 val counts = database.counts()
                 when {
                     counts.media == 0 && counts.pendingScan == 0 -> {
@@ -542,6 +574,71 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                         refresh()
                     }
                     counts.pendingScan > 0 -> ArchiveScheduler.schedule(getApplication())
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * حالت پردازش سنگین: همهٔ کارهای پس‌زمینه فعال می‌شوند، برنامه‌های پس‌زمینهٔ دیگر
+     * بسته می‌شوند و بخش کاربری تا پایان یا توقف پردازش قفل می‌ماند.
+     */
+    fun startHeavyProcessing() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                database.setHeavyProcessingEnabled(true)
+                _state.update { it.copy(heavyProcessingEnabled = true) }
+                DeviceBooster.freeBackgroundApps(getApplication())
+                DeviceBooster.boostCurrentProcess()
+                if (database.hasSources() || database.counts().media > 0) {
+                    ArchiveScheduler.schedule(getApplication())
+                }
+                if (database.pendingPlacesWork()) PlacesScheduler.schedule(getApplication())
+                if (database.camerasPendingCount() > 0) CameraScheduler.schedule(getApplication())
+                if (database.memoriesPendingCount() > 0) MemoriesScheduler.schedule(getApplication())
+                if (database.arrangeConfirmedPlan() != null) ArrangeScheduler.schedule(getApplication())
+                refresh()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** توقف کامل پردازش سنگین تا هنگام کار با برنامه، سرعت دستگاه آزاد بماند. */
+    fun stopHeavyProcessing() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                database.setHeavyProcessingEnabled(false)
+                ArchiveScheduler.cancel(getApplication())
+                PlacesScheduler.cancel(getApplication())
+                CameraScheduler.cancel(getApplication())
+                MemoriesScheduler.cancel(getApplication())
+                _state.update { it.copy(heavyProcessingEnabled = false) }
+                refresh()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** به‌روزرسانی سبک پیشرفت برای پنجرهٔ «در حال پردازش» بدون بازخوانی کل گالری. */
+    fun refreshProcessingProgress() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val counts = database.counts()
+                val sources = database.folderSources()
+                val enabled = database.heavyProcessingEnabled()
+                val scanningLabel = if (enabled && counts.pendingScan > 0) {
+                    val uri = database.nextUnscannedSource()
+                    if (uri != null) sourceLabelOf(uri, sources) else "حافظهٔ دستگاه"
+                } else {
+                    ""
+                }
+                _state.update {
+                    it.copy(
+                        counts = counts,
+                        scanningSourceLabel = scanningLabel,
+                        heavyProcessingEnabled = enabled
+                    )
                 }
             } catch (_: Exception) {
             }
@@ -800,7 +897,9 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     fun startPlaceScan() {
         viewModelScope.launch(Dispatchers.IO) {
-            if (database.pendingPlacesWork()) PlacesScheduler.schedule(getApplication())
+            if (database.heavyProcessingEnabled() && database.pendingPlacesWork()) {
+                PlacesScheduler.schedule(getApplication())
+            }
         }
     }
 
@@ -956,7 +1055,9 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     fun startMemoriesScan() {
         viewModelScope.launch(Dispatchers.IO) {
-            if (database.memoriesPendingCount() > 0) MemoriesScheduler.schedule(getApplication())
+            if (database.heavyProcessingEnabled() && database.memoriesPendingCount() > 0) {
+                MemoriesScheduler.schedule(getApplication())
+            }
         }
     }
 
@@ -976,7 +1077,9 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     fun startCameraScan() {
         viewModelScope.launch(Dispatchers.IO) {
-            if (database.camerasPendingCount() > 0) CameraScheduler.schedule(getApplication())
+            if (database.heavyProcessingEnabled() && database.camerasPendingCount() > 0) {
+                CameraScheduler.schedule(getApplication())
+            }
         }
     }
 

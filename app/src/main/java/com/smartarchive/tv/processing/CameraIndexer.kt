@@ -22,6 +22,7 @@ class CameraIndexer(
         val database = ArchiveDatabase(applicationContext)
         try {
             if (database.camerasPendingCount() == 0) return Result.success()
+            if (!database.heavyProcessingEnabled()) return Result.success()
             database.nextCameraBatch(BATCH).forEach { uri ->
                 val camera = runCatching {
                     applicationContext.contentResolver.openInputStream(Uri.parse(uri))?.use { stream ->
@@ -39,11 +40,13 @@ class CameraIndexer(
                 }.getOrNull()
                 database.markCameraScanned(uri, camera)
             }
-            if (database.camerasPendingCount() > 0) {
+            if (database.heavyProcessingEnabled() && database.camerasPendingCount() > 0) {
                 CameraScheduler.enqueueNextBatch(applicationContext)
             }
         } catch (error: IOException) {
-            CameraScheduler.enqueueNextBatch(applicationContext, retry = true)
+            if (database.heavyProcessingEnabled()) {
+                CameraScheduler.enqueueNextBatch(applicationContext, retry = true)
+            }
         } finally {
             database.close()
         }
@@ -74,5 +77,11 @@ object CameraScheduler {
             .build()
         androidx.work.WorkManager.getInstance(context.applicationContext)
             .enqueueUniqueWork(UNIQUE_WORK_NAME, androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+    }
+
+    fun cancel(context: Context) {
+        runCatching {
+            androidx.work.WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+        }
     }
 }

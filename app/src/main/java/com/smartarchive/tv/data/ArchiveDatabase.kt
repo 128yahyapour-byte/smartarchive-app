@@ -1829,6 +1829,24 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         null
     ).use { cursor -> cursor.moveToFirst() && cursor.getInt(0) != 0 }
 
+    /** حالت پردازش سنگین: اگر کاربر آن را متوقف کرده باشد، کارگرها تا شروع دوباره کار نمی‌کنند. */
+    fun heavyProcessingEnabled(): Boolean = readableDatabase.rawQuery(
+        "SELECT int_value FROM archive_settings WHERE setting_key='heavy_processing_enabled'",
+        null
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) != 0 else true }
+
+    fun setHeavyProcessingEnabled(enabled: Boolean) {
+        writableDatabase.insertWithOnConflict(
+            "archive_settings",
+            null,
+            ContentValues().apply {
+                put("setting_key", "heavy_processing_enabled")
+                put("int_value", if (enabled) 1 else 0)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
     fun videoSceneProgress(): VideoSceneProgress {
         val totalVideos = scalar("SELECT COUNT(*) FROM media WHERE mime_type >= 'video/' AND mime_type < 'video0'")
         val completedVideos = scalar("SELECT COUNT(*) FROM video_scene_state WHERE complete=1")

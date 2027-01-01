@@ -273,7 +273,14 @@ class MainActivity : ComponentActivity() {
                         if (hasMediaReadPermission()) viewModel.startMediaStoreIndexing()
                         else requestMediaPermissions()
                     },
+                    onStartScanAndProcessing = {
+                        if (hasMediaReadPermission()) viewModel.startScanAndProcessing()
+                        else requestMediaPermissions()
+                    },
                     onRefresh = { viewModel.refresh() },
+                    onStartHeavyProcessing = viewModel::startHeavyProcessing,
+                    onStopHeavyProcessing = viewModel::stopHeavyProcessing,
+                    onRefreshProcessingProgress = viewModel::refreshProcessingProgress,
                     onCreateCollection = viewModel::createCollection,
                     onAddToCollection = viewModel::addToCollection,
                     onLoadMoreMedia = viewModel::loadMoreMedia,
