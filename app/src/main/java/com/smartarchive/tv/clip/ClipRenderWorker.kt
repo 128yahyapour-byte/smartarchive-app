@@ -63,7 +63,11 @@ class ClipRenderWorker(
         val job = database.clipJob(jobId)
             ?: return Result.failure()
         val (configJson, itemsJson, status) = job
-        if (status != "queued") return Result.success()
+        if (status == "cancel_requested") {
+            database.finishClipJob(jobId, "canceled", "", "", 0L, 0L, "ساخت کلیپ لغو شد")
+            return Result.success()
+        }
+        if (status != "queued" && status != "running") return Result.success()
 
         val config = ClipConfig.fromJson(configJson)
         val items = itemsFromJson(itemsJson)

@@ -154,6 +154,17 @@ data class ClipConfig(
         source.personId?.let { put("personId", it) }
         source.placeId?.let { put("placeId", it) }
         source.memoryYear?.let { put("memoryYear", it) }
+        if (source.kind == "search") {
+            put("criteria", JSONObject().apply {
+                put("query", source.criteria.query)
+                source.criteria.personId?.let { put("personId", it) }
+                source.criteria.label?.let { put("label", it) }
+                put("dateKey", source.criteria.dateKey)
+                source.criteria.dateFrom?.let { put("dateFrom", it) }
+                source.criteria.dateUntil?.let { put("dateUntil", it) }
+                put("mediaType", source.criteria.mediaType)
+            })
+        }
         put("orderDate", orderDate)
         put("includeVideos", includeVideos)
         put("useVideoAudio", useVideoAudio)
@@ -180,6 +191,16 @@ data class ClipConfig(
         fun fromJson(text: String): ClipConfig = try {
             val root = JSONObject(text)
             val captions = ClipCaptions.fromJson(root.optString("captions"))
+            val criteriaObject = root.optJSONObject("criteria")
+            val criteria = if (criteriaObject != null) SearchCriteria(
+                query = criteriaObject.optString("query", ""),
+                personId = if (criteriaObject.has("personId")) criteriaObject.optLong("personId") else null,
+                label = criteriaObject.optString("label", "").takeIf { it.isNotBlank() },
+                dateKey = criteriaObject.optString("dateKey", "all"),
+                dateFrom = if (criteriaObject.has("dateFrom")) criteriaObject.optLong("dateFrom") else null,
+                dateUntil = if (criteriaObject.has("dateUntil")) criteriaObject.optLong("dateUntil") else null,
+                mediaType = criteriaObject.optString("mediaType", "all")
+            ) else SearchCriteria()
             ClipConfig(
                 source = ClipSource(
                     kind = root.optString("sourceKind", "gallery"),
@@ -187,7 +208,7 @@ data class ClipConfig(
                     personId = root.optLong("personId", -1L).takeIf { it >= 0 },
                     placeId = root.optLong("placeId", -1L).takeIf { it >= 0 },
                     memoryYear = root.optInt("memoryYear", -1).takeIf { it >= 0 },
-                    criteria = SearchCriteria()
+                    criteria = criteria
                 ),
                 orderDate = root.optBoolean("orderDate", true),
                 includeVideos = root.optBoolean("includeVideos", true),
@@ -325,7 +346,8 @@ data class ClipJobRow(
     val error: String,
     val itemCount: Int
 ) {
-    val isActive: Boolean get() = status == "queued" || status == "running"
+    val isActive: Boolean
+        get() = status == "queued" || status == "running" || status == "cancel_requested"
 }
 
 data class SavedSearch(

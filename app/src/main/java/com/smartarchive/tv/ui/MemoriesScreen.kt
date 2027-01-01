@@ -122,7 +122,7 @@ fun MemoriesView(
                 Text(
                     when {
                         pendingCount > 0 -> "بررسی تاریخ رسانه‌ها: ${pendingCount} فایل باقی مانده"
-                        years.isEmpty() -> "هنوز رسانه‌ای با تاریخ گرفته‌شده نیست"
+                        years.isEmpty() -> "در این روز از سال‌های گذشته رسانه‌ای نیست"
                         else -> "رسانه‌های همین روزِ سال‌های گذشته"
                     },
                     color = Muted,
@@ -146,7 +146,7 @@ fun MemoriesView(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         if (pendingCount > 0) "با ادامهٔ بررسی تاریخ، خاطرات اینجا ساخته می‌شوند."
-                        else "رسانه‌ای با تاریخ گرفته‌شده برای خاطرات پیدا نشد.",
+                        else "در این روز از سال‌های گذشته رسانه‌ای پیدا نشد.",
                         color = Muted,
                         fontSize = 19.sp
                     )

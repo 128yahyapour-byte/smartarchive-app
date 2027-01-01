@@ -14,7 +14,7 @@ import java.util.GregorianCalendar
 import java.util.Locale
 import kotlin.math.sqrt
 
-class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 21) {
+class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db", null, 22) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -188,6 +188,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             createClipTables(db)
             createSavedSearchTables(db)
         }
+        if (oldVersion < 22) {
+            createAutoBackupTables(db)
+        }
     }
 
     private fun createClipTables(db: SQLiteDatabase) {
@@ -341,6 +344,12 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     }
 
     fun updateClipJobProgress(jobId: Long, progress: Int, phase: String) {
+        runCatching {
+            writableDatabase.execSQL(
+                "UPDATE clip_jobs SET status='running' WHERE id=? AND status='queued'",
+                arrayOf(jobId.toString())
+            )
+        }
         writableDatabase.update(
             "clip_jobs",
             ContentValues().apply {
@@ -541,6 +550,13 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 path TEXT NOT NULL,
                 size_bytes INTEGER NOT NULL DEFAULT 0,
                 sha256 TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(session_id, media_uri)
+            )""".trimIndent()
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS auto_backup_session_attempts (
+                session_id INTEGER NOT NULL,
+                media_uri TEXT NOT NULL,
                 PRIMARY KEY(session_id, media_uri)
             )""".trimIndent()
         )
@@ -975,6 +991,20 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         )
     }
 
+    /** پس از دادن دسترسی یا افزودن رسانهٔ تازه، اسکن افزایشی MediaStore از آخرین شناسه ادامه پیدا می‌کند. */
+    fun resumeMediaStoreScan() {
+        runCatching {
+            writableDatabase.execSQL(
+                "UPDATE scan_state SET done=0 WHERE state_key IN ('images', 'videos')"
+            )
+        }
+    }
+
+    fun hasMediaStoreSource(): Boolean = readableDatabase.rawQuery(
+        "SELECT 1 FROM sources WHERE uri=? LIMIT 1",
+        arrayOf(MEDIA_STORE_SOURCE)
+    ).use { it.moveToFirst() }
+
     fun resetScanCheckpoints() {
         writableDatabase.beginTransaction()
         try {
@@ -1299,10 +1329,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             ContentValues().apply {
                 put("face_count", faceCount)
                 put("faces_indexed", 1)
-                // اگر برای بعضی چهره‌ها بردار هویت ساخته نشود (کمبود حافظه یا خطای موتور)
-                // نسخهٔ مدل صفر می‌ماند تا این فایل در دور بعدی دوباره تحلیل شود.
-                val allEmbedded = detections.isEmpty() || detections.all { it.embedding != null }
-                put("face_embedding_model", if (allEmbedded) FACE_EMBEDDING_MODEL_VERSION else 0)
+                // پس از یک بار تحلیل، نسخهٔ مدل ثبت می‌شود تا چهره‌ای که بردار هویتش
+                // ساخته نشد صف تحلیل را برای همیشه در حلقهٔ بی‌پایان نگه ندارد.
+                put("face_embedding_model", FACE_EMBEDDING_MODEL_VERSION)
             },
             "uri=?",
             arrayOf(uri)
@@ -2047,33 +2076,50 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         }
     }
 
-    /** رسانه‌هایی که در یک گروه مشابه/تکراری با دست‌کم دوبخشی قرار دارند (برای انتخاب خودکار). */
+    /** رسانه‌هایی که نسخهٔ اضافی گروه‌های مشابه/تکراری‌اند؛ از هر گروه یک نماینده باقی می‌ماند. */
     fun similarDuplicateUris(): Set<String> {
-        val direct = readableDatabase.rawQuery(
-            """SELECT DISTINCT s1.media_uri FROM similarity_assets s1
-                JOIN similarity_assets s2 ON s2.asset_id<>s1.asset_id
-                AND s2.visual_hash=s1.visual_hash""",
+        val redundant = mutableSetOf<String>()
+        val exactRepresentatives = mutableSetOf<String>()
+        readableDatabase.rawQuery(
+            """SELECT sm.exact_hash, sm.media_uri
+                FROM similarity_media sm JOIN media m ON m.uri=sm.media_uri
+                WHERE sm.complete=1 AND sm.exact_hash IS NOT NULL
+                ORDER BY m.date_taken DESC, sm.media_uri ASC""",
             null
         ).use { cursor ->
-            buildSet {
-                while (cursor.moveToNext()) add(cursor.getString(0))
+            val seen = HashMap<String, String>()
+            while (cursor.moveToNext()) {
+                val hash = cursor.getString(0) ?: continue
+                val uri = cursor.getString(1) ?: continue
+                val representative = seen.getOrPut(hash) { uri }
+                if (representative == uri) exactRepresentatives.add(uri) else redundant.add(uri)
             }
         }
-        val grouped = readableDatabase.rawQuery(
-            """SELECT DISTINCT media_uri FROM similarity_group_items
-                WHERE asset_id IN (
-                    SELECT asset_id FROM similarity_group_items gi
-                    JOIN similarity_groups g ON g.id=gi.group_id
-                    WHERE g.group_type IN ('exact_photo','similar_photo')
-                    GROUP BY gi.group_id HAVING COUNT(*) > 1
-                )""",
+        val groups = LinkedHashMap<Long, LinkedHashSet<String>>()
+        readableDatabase.rawQuery(
+            """SELECT g.id, a.media_uri
+                FROM similarity_groups g
+                JOIN similarity_group_items gi ON gi.group_id=g.id
+                JOIN similarity_assets a ON a.asset_id=gi.asset_id
+                WHERE g.group_type IN ('similar_photo', 'similar_video_scene')
+                ORDER BY g.id ASC, a.media_uri ASC""",
             null
         ).use { cursor ->
-            buildSet {
-                while (cursor.moveToNext()) add(cursor.getString(0))
+            while (cursor.moveToNext()) {
+                val groupId = cursor.getLong(0)
+                val uri = cursor.getString(1) ?: continue
+                groups.getOrPut(groupId) { LinkedHashSet() }.add(uri)
             }
         }
-        return direct + grouped
+        groups.values.forEach { uris ->
+            val candidates = uris.filter { it !in redundant }
+            if (candidates.size <= 1) return@forEach
+            val keep = candidates.firstOrNull { it in exactRepresentatives } ?: candidates.first()
+            candidates.forEach { uri ->
+                if (uri != keep && uri !in exactRepresentatives) redundant.add(uri)
+            }
+        }
+        return redundant
     }
 
     fun mediaInCollectionPage(collectionId: Long, offset: Int = 0, limit: Int = 200): MediaPage = readMediaRows(
@@ -3403,14 +3449,6 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     }
 
     fun createPlace(name: String, address: String, latitude: Double, longitude: Double): Long {
-        val existing = readableDatabase.rawQuery(
-            "SELECT id FROM places WHERE name=? LIMIT 1",
-            arrayOf(name)
-        ).use { if (it.moveToFirst()) it.getLong(0) else null }
-        if (existing != null) {
-            if (address.isNotBlank()) updatePlaceDetails(existing, name, address)
-            return existing
-        }
         return writableDatabase.insert(
             "places",
             null,
@@ -3420,7 +3458,8 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 put("latitude", latitude)
                 put("longitude", longitude)
                 put("created_ms", System.currentTimeMillis())
-                put("geocoded_ms", System.currentTimeMillis())
+                // نشانی دقیق‌تر در مرحلهٔ بعدی (Geocoder/Nominatim) تکمیل می‌شود.
+                put("geocoded_ms", 0)
             }
         )
     }
@@ -3938,60 +3977,84 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     }
 
     fun markMemoriesScanned(mediaUri: String, dateTaken: Long) {
+        markMemoriesScannedBatch(listOf(mediaUri to dateTaken))
+    }
+
+    fun markMemoriesScannedBatch(rows: List<Pair<String, Long>>) {
+        if (rows.isEmpty()) return
         val db = writableDatabase
         db.beginTransaction()
         try {
-            if (dateTaken > 0) {
-                val calendar = java.util.Calendar.getInstance()
-                calendar.timeInMillis = dateTaken
-                val year = calendar.get(java.util.Calendar.YEAR)
-                val mmdd = "%02d-%02d".format(
-                    java.util.Locale.ROOT,
-                    calendar.get(java.util.Calendar.MONTH) + 1,
-                    calendar.get(java.util.Calendar.DAY_OF_MONTH)
-                )
-                db.insertWithOnConflict(
-                    "memory_days",
-                    null,
-                    ContentValues().apply {
-                        put("media_uri", mediaUri)
-                        put("year", year)
-                        put("mmdd", mmdd)
-                    },
-                    SQLiteDatabase.CONFLICT_REPLACE
-                )
+            val calendar = java.util.Calendar.getInstance()
+            rows.forEach { (mediaUri, dateTaken) ->
+                if (dateTaken > 0) {
+                    calendar.timeInMillis = dateTaken
+                    val year = calendar.get(java.util.Calendar.YEAR)
+                    val mmdd = "%02d-%02d".format(
+                        java.util.Locale.ROOT,
+                        calendar.get(java.util.Calendar.MONTH) + 1,
+                        calendar.get(java.util.Calendar.DAY_OF_MONTH)
+                    )
+                    db.insertWithOnConflict(
+                        "memory_days",
+                        null,
+                        ContentValues().apply {
+                            put("media_uri", mediaUri)
+                            put("year", year)
+                            put("mmdd", mmdd)
+                        },
+                        SQLiteDatabase.CONFLICT_REPLACE
+                    )
+                }
+                db.update("media", ContentValues().apply { put("memory_scanned", 1) }, "uri=?", arrayOf(mediaUri))
             }
-            db.update("media", ContentValues().apply { put("memory_scanned", 1) }, "uri=?", arrayOf(mediaUri))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
     }
 
-    fun memoryYears(): List<MemoryYear> = readableDatabase.rawQuery(
-        """SELECT d.year, COUNT(*),
-            (SELECT m.uri FROM memory_days d2 JOIN media m ON m.uri=d2.media_uri
-             WHERE d2.year=d.year ORDER BY m.date_taken DESC LIMIT 1)
-            FROM memory_days d GROUP BY d.year ORDER BY d.year DESC""",
-        null
-    ).use { cursor ->
-        buildList {
-            while (cursor.moveToNext()) {
-                add(
-                    MemoryYear(
-                        year = cursor.getInt(0),
-                        count = cursor.getInt(1),
-                        previewUri = if (cursor.isNull(2)) null else cursor.getString(2)
+    private fun currentMonthDay(): String {
+        val calendar = Calendar.getInstance()
+        return "%02d-%02d".format(
+            Locale.ROOT,
+            calendar.get(Calendar.MONTH) + 1,
+            calendar.get(Calendar.DAY_OF_MONTH)
+        )
+    }
+
+    fun memoryYears(): List<MemoryYear> {
+        val mmdd = currentMonthDay()
+        return readableDatabase.rawQuery(
+            """SELECT d.year, COUNT(*),
+                (SELECT m.uri FROM memory_days d2 JOIN media m ON m.uri=d2.media_uri
+                 WHERE d2.year=d.year AND d2.mmdd=? ORDER BY m.date_taken DESC LIMIT 1)
+                FROM memory_days d WHERE d.mmdd=? GROUP BY d.year ORDER BY d.year DESC""",
+            arrayOf(mmdd, mmdd)
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(
+                        MemoryYear(
+                            year = cursor.getInt(0),
+                            count = cursor.getInt(1),
+                            previewUri = if (cursor.isNull(2)) null else cursor.getString(2)
+                        )
                     )
-                )
+                }
             }
         }
     }
 
     fun memoryMediaPage(year: Int, offset: Int = 0, limit: Int = 48): MediaPage = readMediaRows(
         """SELECT $MEDIA_COLUMNS FROM memory_days d JOIN media m ON m.uri=d.media_uri
-            WHERE d.year=? ORDER BY m.date_taken ASC, m.uri ASC LIMIT ? OFFSET ?""",
-        arrayOf(year.toString(), (limit.coerceAtLeast(1) + 1).toString(), offset.coerceAtLeast(0).toString()),
+            WHERE d.year=? AND d.mmdd=? ORDER BY m.date_taken ASC, m.uri ASC LIMIT ? OFFSET ?""",
+        arrayOf(
+            year.toString(),
+            currentMonthDay(),
+            (limit.coerceAtLeast(1) + 1).toString(),
+            offset.coerceAtLeast(0).toString()
+        ),
         limit
     )
 
@@ -4268,8 +4331,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             WHERE m.sensitive=0
               AND NOT EXISTS (SELECT 1 FROM auto_backup_files a WHERE a.media_uri=m.uri AND a.date_taken=m.date_taken AND a.size_bytes=m.size_bytes)
               AND NOT EXISTS (SELECT 1 FROM auto_backup_session_files f WHERE f.media_uri=m.uri AND f.session_id=?)
+              AND NOT EXISTS (SELECT 1 FROM auto_backup_session_attempts x WHERE x.media_uri=m.uri AND x.session_id=?)
             GROUP BY m.uri ORDER BY m.date_taken DESC, m.uri ASC LIMIT ?""",
-        arrayOf(sessionId.toString(), limit.toString())
+        arrayOf(sessionId.toString(), sessionId.toString(), limit.toString())
     ).use { cursor ->
         buildList {
             while (cursor.moveToNext()) add(cursor.toMediaEntry())
@@ -4280,11 +4344,18 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         """SELECT COUNT(*) FROM media m
             WHERE m.sensitive=0
               AND NOT EXISTS (SELECT 1 FROM auto_backup_files a WHERE a.media_uri=m.uri AND a.date_taken=m.date_taken AND a.size_bytes=m.size_bytes)
-              AND NOT EXISTS (SELECT 1 FROM auto_backup_session_files f WHERE f.media_uri=m.uri AND f.session_id=?)""",
-        arrayOf(sessionId.toString())
+              AND NOT EXISTS (SELECT 1 FROM auto_backup_session_files f WHERE f.media_uri=m.uri AND f.session_id=?)
+              AND NOT EXISTS (SELECT 1 FROM auto_backup_session_attempts x WHERE x.media_uri=m.uri AND x.session_id=?)""",
+        arrayOf(sessionId.toString(), sessionId.toString())
     ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
 
-    fun insertAutoBackupSessionFile(sessionId: Long, entry: MediaEntry, path: String, sha256: String) {
+    fun insertAutoBackupSessionFile(
+        sessionId: Long,
+        entry: MediaEntry,
+        path: String,
+        sizeBytes: Long,
+        sha256: String
+    ) {
         writableDatabase.insertWithOnConflict(
             "auto_backup_session_files",
             null,
@@ -4294,10 +4365,23 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 put("file_name", entry.name)
                 put("mime_type", entry.mimeType.ifBlank { "application/octet-stream" })
                 put("path", path)
-                put("size_bytes", entry.sizeBytes)
+                put("size_bytes", sizeBytes)
                 put("sha256", sha256)
             },
             SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    /** ثبت تلاش ناموفق تا همان فایل در همین دور بارها تکرار نشود و صف به پایان برسد. */
+    fun recordAutoBackupAttempt(sessionId: Long, mediaUri: String) {
+        writableDatabase.insertWithOnConflict(
+            "auto_backup_session_attempts",
+            null,
+            ContentValues().apply {
+                put("session_id", sessionId)
+                put("media_uri", mediaUri)
+            },
+            SQLiteDatabase.CONFLICT_IGNORE
         )
     }
 
@@ -4359,6 +4443,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 }
             }
             db.delete("auto_backup_session_files", "session_id=?", arrayOf(sessionId.toString()))
+            db.delete("auto_backup_session_attempts", "session_id=?", arrayOf(sessionId.toString()))
             db.delete("auto_backup_sessions", "id=?", arrayOf(sessionId.toString()))
             if (historyId > 0) finishBackupHistoryRun(historyId, mediaCount, verifiedCount, failedCount)
             db.setTransactionSuccessful()
@@ -4754,10 +4839,13 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 "tags", "collection_media", "person_faces", "video_scene_state",
                 "video_scenes", "similarity_media", "similarity_assets",
                 "slideshow_items", "backup_selection", "backup_queue",
-                "backup_manifest", "place_suggestions"
+                "backup_manifest", "place_suggestions", "memory_days",
+                "camera_groups", "auto_backup_files", "auto_backup_session_files",
+                "auto_backup_session_attempts"
             ).forEach { table ->
                 db.execSQL("UPDATE $table SET media_uri=? WHERE media_uri=?", arrayOf(newUri, oldUri))
             }
+            db.execSQL("UPDATE cleanup_run_files SET file_uri=? WHERE file_uri=?", arrayOf(newUri, oldUri))
             db.execSQL("UPDATE media SET uri=? WHERE uri=?", arrayOf(newUri, oldUri))
             db.setTransactionSuccessful()
         } finally {

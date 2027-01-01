@@ -21,11 +21,12 @@ object CutPlanner {
         analysis: AudioAnalysis?,
         mediaEnergyCurve: List<Float>? = null
     ): List<ClipCut> {
-        if (items.isEmpty()) return emptyList()
+        val sourceItems = if (config.includeVideos) items else items.filterNot { it.isVideo }
+        if (sourceItems.isEmpty()) return emptyList()
         val rng = java.util.Random(20270101L)
         val useBeats = config.beatSync && analysis != null && analysis.beats.size >= 4
         val transitionBase = config.transition
-        val cuts = ArrayList<ClipCut>(items.size)
+        val cuts = ArrayList<ClipCut>(sourceItems.size)
         var timeMs = 0L
         var beatCursor = 0
         var bassCursor = 0
@@ -37,8 +38,8 @@ object CutPlanner {
             val bassSet = HashSet<Long>(analysisSafe.bassHits)
             val beats = analysisSafe.beats
             var nextBeatIndex = 0
-            for (index in items.indices) {
-                val item = items[index]
+            for (index in sourceItems.indices) {
+                val item = sourceItems[index]
                 val isVideo = item.isVideo
                 var duration: Long
                 var snapped = false
@@ -103,7 +104,7 @@ object CutPlanner {
                 }
 
                 val transition = if (index == 0) ClipTransition.CUT else {
-                    chooseTransition(transitionBase, item, items[index - 1], bassSet.contains(timeMs), localEnergyAt(
+                    chooseTransition(transitionBase, item, sourceItems[index - 1], bassSet.contains(timeMs), localEnergyAt(
                         analysisSafe.energyCurve,
                         curveCursor,
                         analysisSafe.frameCount
@@ -129,8 +130,8 @@ object CutPlanner {
         } else {
             // بدون هم‌نوازی ریتمی: نماهای ثابت با گذر ملایم.
             val baseDuration = 2500L
-            for (index in items.indices) {
-                val item = items[index]
+            for (index in sourceItems.indices) {
+                val item = sourceItems[index]
                 val duration = if (item.isVideo) max(item.shotLengthMs, 800L) else baseDuration + rng.nextLong(1200)
                 cuts.add(
                     ClipCut(

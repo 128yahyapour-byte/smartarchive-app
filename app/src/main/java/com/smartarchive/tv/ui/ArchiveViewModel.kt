@@ -1,7 +1,10 @@
 package com.smartarchive.tv.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
@@ -521,6 +524,9 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             refreshMutex.withLock { refreshInternal(resetMedia = true) }
             val processingEnabled = database.heavyProcessingEnabled()
+            if (processingEnabled && database.hasMediaStoreSource() && hasMediaReadPermission()) {
+                database.resumeMediaStoreScan()
+            }
             if (processingEnabled && database.hasSources()) {
                 ArchiveScheduler.schedule(getApplication())
             }
@@ -539,6 +545,9 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             database.addMediaStoreSource()
             val hadMedia = runCatching { database.counts().media > 0 }.getOrDefault(false)
             if (!hadMedia) database.resetScanCheckpoints()
+            // حتی اگر آرشیو پر باشد، اسکن افزایشی از آخرین شناسه ادامه می‌یابد تا
+            // عکس‌ها و ویدیوهای تازه‌ای که به دستگاه اضافه شده‌اند پیدا شوند.
+            database.resumeMediaStoreScan()
             if (database.heavyProcessingEnabled()) ArchiveScheduler.schedule(getApplication())
             refresh()
         }
@@ -553,6 +562,7 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                 database.addMediaStoreSource()
                 val hadMedia = runCatching { database.counts().media > 0 }.getOrDefault(false)
                 if (!hadMedia) database.resetScanCheckpoints()
+                database.resumeMediaStoreScan()
                 DeviceBooster.freeBackgroundApps(getApplication())
                 DeviceBooster.boostCurrentProcess()
                 ArchiveScheduler.schedule(getApplication())
@@ -571,17 +581,41 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             try {
                 if (!database.heavyProcessingEnabled()) return@launch
                 val counts = database.counts()
+                if (database.hasMediaStoreSource() && hasMediaReadPermission()) {
+                    database.resumeMediaStoreScan()
+                    if (counts.media == 0 && counts.pendingScan == 0) database.resetScanCheckpoints()
+                    ArchiveScheduler.schedule(getApplication())
+                    refresh()
+                    return@launch
+                }
                 when {
                     counts.media == 0 && counts.pendingScan == 0 -> {
                         database.addMediaStoreSource()
                         database.resetScanCheckpoints()
+                        database.resumeMediaStoreScan()
                         ArchiveScheduler.schedule(getApplication())
                         refresh()
                     }
-                    counts.pendingScan > 0 -> ArchiveScheduler.schedule(getApplication())
+                    counts.pendingScan > 0 || database.hasPendingWork() -> {
+                        ArchiveScheduler.schedule(getApplication())
+                    }
                 }
             } catch (_: Exception) {
             }
+        }
+    }
+
+    private fun hasMediaReadPermission(): Boolean {
+        val app = getApplication<Application>()
+        return when {
+            Build.VERSION.SDK_INT >= 34 ->
+                app.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+                    app.checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
+                    app.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+            Build.VERSION.SDK_INT >= 33 ->
+                app.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+                    app.checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+            else -> app.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         }
     }
 
@@ -594,6 +628,13 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
             try {
                 database.setHeavyProcessingEnabled(true)
                 _state.update { it.copy(heavyProcessingEnabled = true) }
+                if (hasMediaReadPermission()) {
+                    if (!database.hasSources()) {
+                        database.addMediaStoreSource()
+                        if (database.counts().media == 0) database.resetScanCheckpoints()
+                    }
+                    if (database.hasMediaStoreSource()) database.resumeMediaStoreScan()
+                }
                 DeviceBooster.freeBackgroundApps(getApplication())
                 DeviceBooster.boostCurrentProcess()
                 if (database.hasSources() || database.counts().media > 0) {
@@ -976,18 +1017,16 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
-    fun acceptPlaceSuggestion(mediaUri: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            database.acceptPlaceSuggestion(mediaUri)
-            refreshPlaceProgress()
-        }
+    suspend fun acceptPlaceSuggestion(mediaUri: String) = withContext(Dispatchers.IO) {
+        database.acceptPlaceSuggestion(mediaUri)
+        val progress = database.placeProgress()
+        _state.update { it.copy(placeProgress = progress) }
     }
 
-    fun dismissPlaceSuggestion(mediaUri: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            database.dismissPlaceSuggestion(mediaUri)
-            refreshPlaceProgress()
-        }
+    suspend fun dismissPlaceSuggestion(mediaUri: String) = withContext(Dispatchers.IO) {
+        database.dismissPlaceSuggestion(mediaUri)
+        val progress = database.placeProgress()
+        _state.update { it.copy(placeProgress = progress) }
     }
 
     fun refreshScreensaverSettings() {
@@ -1217,25 +1256,31 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
 
     fun buildArrangePlan(rules: ArrangeRules) {
         if (_arrangeState.value.building) return
+        _arrangeState.value = _arrangeState.value.copy(
+            building = true, buildDone = 0, buildTotal = 0, buildError = ""
+        )
         viewModelScope.launch(Dispatchers.IO) {
-            val scopeLabel = rules.scopeSourceUri?.let { uri ->
-                database.folderSources().firstOrNull { it.first == uri }?.second ?: "منبع انتخاب‌شده"
-            } ?: "همهٔ منابع درختی"
-            val total = database.arrangeCandidateCount(rules.scopeSourceUri)
-            _arrangeState.value = _arrangeState.value.copy(
-                building = true, buildDone = 0, buildTotal = total, buildError = ""
-            )
-            val planId = database.createArrangePlan(
-                rules.scopeSourceUri, scopeLabel, rules.suffixTag, rules.suffixPlace
-            )
+            var planId: Long? = null
+            var finished = false
             try {
+                // پیش‌نمایش نیمه‌کاره‌ای که بر اثر بسته‌شدن برنامه جا مانده پاک می‌شود.
+                database.pendingBuildingArrangePlan()?.let { database.discardArrangePlan(it.id) }
+                val scopeLabel = rules.scopeSourceUri?.let { uri ->
+                    database.folderSources().firstOrNull { it.first == uri }?.second ?: "منبع انتخاب‌شده"
+                } ?: "همهٔ منابع درختی"
+                val total = database.arrangeCandidateCount(rules.scopeSourceUri)
+                _arrangeState.value = _arrangeState.value.copy(buildTotal = total)
+                val createdPlanId = database.createArrangePlan(
+                    rules.scopeSourceUri, scopeLabel, rules.suffixTag, rules.suffixPlace
+                )
+                planId = createdPlanId
                 val counters = HashMap<String, Int>()
                 var offset = 0
                 while (true) {
                     val page = database.arrangeSourcePage(rules.scopeSourceUri, offset, ARRANGE_PAGE)
                     if (page.isEmpty()) break
                     val rows = ArrangePlanner.assign(page, rules, counters)
-                    if (rows.isNotEmpty()) database.addArrangePlanItems(planId, rows)
+                    if (rows.isNotEmpty()) database.addArrangePlanItems(createdPlanId, rows)
                     offset += page.size
                     _arrangeState.value = _arrangeState.value.copy(buildDone = offset)
                 }
@@ -1253,14 +1298,17 @@ class ArchiveViewModel(application: Application) : AndroidViewModel(application)
                             ArrangeFolder(ArrangePlanner.folderName(base, index), portion)
                         }
                     }
-                database.finishArrangePlan(planId, folders, counters.values.sum())
-                refreshArrangePlans()
+                database.finishArrangePlan(createdPlanId, folders, counters.values.sum())
+                finished = true
             } catch (error: Exception) {
+                planId?.let { id -> runCatching { database.discardArrangePlan(id) } }
                 _arrangeState.value = _arrangeState.value.copy(
                     buildError = error.message ?: "ساخت پیش‌نمایش انجام نشد"
                 )
             } finally {
+                if (!finished) planId?.let { id -> runCatching { database.discardArrangePlan(id) } }
                 _arrangeState.value = _arrangeState.value.copy(building = false)
+                refreshArrangePlans()
             }
         }
     }

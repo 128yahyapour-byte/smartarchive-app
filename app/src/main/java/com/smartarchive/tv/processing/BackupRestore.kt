@@ -252,8 +252,12 @@ object BackupRestore {
                     )
                 )
             }
-            if (checked % 10 == 0 || checked == files.size) {
-                publishedIssues = issues.toList()
+            if (checked % 25 == 0 || checked == files.size) {
+                publishedIssues = if (issues.size <= MAX_PUBLISHED_ISSUES) {
+                    issues.toList()
+                } else {
+                    issues.take(MAX_PUBLISHED_ISSUES)
+                }
                 onProgress(
                     BackupVerificationProgress(
                         total = files.size,
@@ -272,10 +276,12 @@ object BackupRestore {
             checked = checked,
             healthy = healthy,
             corrupted = corrupted,
-            issues = issues.toList(),
+            issues = if (issues.size <= MAX_PUBLISHED_ISSUES) issues.toList() else issues.take(MAX_PUBLISHED_ISSUES),
             isRunning = false
         ).also(onProgress)
     }
+
+    private const val MAX_PUBLISHED_ISSUES = 500
 
     private fun resolveManifestFile(
         resolver: android.content.ContentResolver,

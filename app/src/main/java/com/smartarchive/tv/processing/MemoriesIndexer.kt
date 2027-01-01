@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.smartarchive.tv.data.ArchiveDatabase
+import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -16,15 +17,21 @@ class MemoriesWorker(
 ) : CoroutineWorker(appContext, workerParams) {
     override suspend fun doWork(): Result {
         val database = ArchiveDatabase(applicationContext)
+        val deadline = System.nanoTime() + WORK_BUDGET_NS
         try {
-            if (database.memoriesPendingCount() == 0) return Result.success()
             if (!database.heavyProcessingEnabled()) return Result.success()
-            database.nextMemoriesBatch(BATCH).forEach { (uri, dateTaken) ->
-                database.markMemoriesScanned(uri, dateTaken)
+            while (!isStopped && database.heavyProcessingEnabled() &&
+                System.nanoTime() < deadline && database.memoriesPendingCount() > 0
+            ) {
+                val batch = database.nextMemoriesBatch(BATCH)
+                if (batch.isEmpty()) break
+                database.markMemoriesScannedBatch(batch)
             }
-            if (database.heavyProcessingEnabled() && database.memoriesPendingCount() > 0) {
+            if (!isStopped && database.heavyProcessingEnabled() && database.memoriesPendingCount() > 0) {
                 MemoriesScheduler.enqueueNextBatch(applicationContext)
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             if (database.heavyProcessingEnabled()) {
                 MemoriesScheduler.enqueueNextBatch(applicationContext, retry = true)
@@ -36,7 +43,8 @@ class MemoriesWorker(
     }
 
     companion object {
-        private const val BATCH = 200
+        private const val BATCH = 500
+        private const val WORK_BUDGET_NS = 180L * 1_000_000_000L
     }
 }
 
@@ -49,7 +57,7 @@ object MemoriesScheduler {
             .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
         androidx.work.WorkManager.getInstance(context.applicationContext)
-            .enqueueUniqueWork(UNIQUE_WORK_NAME, androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            .enqueueUniqueWork(UNIQUE_WORK_NAME, androidx.work.ExistingWorkPolicy.KEEP, request)
     }
 
     fun enqueueNextBatch(context: Context, retry: Boolean = false) {

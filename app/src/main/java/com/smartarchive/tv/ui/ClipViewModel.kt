@@ -1,6 +1,7 @@
 package com.smartarchive.tv.ui
 
 import android.app.Application
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -56,6 +57,11 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
             }
             draft?.let { (config, items) ->
                 _state.update { it.copy(draft = config, items = items) }
+            }
+            runCatching {
+                database.clipJobs().filter { it.status == "cancel_requested" }.forEach { job ->
+                    database.finishClipJob(job.id, "canceled", "", "", 0L, 0L, "ساخت کلیپ لغو شد")
+                }
             }
             refreshJobs()
             if (draft != null) {
@@ -150,16 +156,35 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
         val filtered = collected.filter { it.uri !in sensitive }
         val labels = runCatching { database.labelsFor(filtered.map { it.uri }) }.getOrDefault(emptyMap())
         return filtered.map { entry ->
+            val durationMs = if (entry.isVideo && entry.durationMs <= 0L) {
+                videoDurationMs(entry.uri)
+            } else {
+                entry.durationMs
+            }
             ClipItem(
                 mediaUri = entry.uri,
                 name = entry.name,
                 mimeType = entry.mimeType,
                 dateTaken = entry.dateTaken,
-                durationMs = entry.durationMs,
+                durationMs = durationMs,
                 width = entry.width,
                 height = entry.height,
                 labels = labels[entry.uri] ?: emptyList()
             )
+        }
+    }
+
+    /** مدت ویدیو را برای فایل‌های فهرست‌شده از پوشه (که MediaStore مدت را نمی‌دهد) می‌خواند. */
+    private fun videoDurationMs(uriString: String): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(getApplication(), Uri.parse(uriString))
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 
@@ -191,16 +216,28 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { state ->
             state.copy(
                 items = state.items.map { item ->
-                    if (item.mediaUri != mediaUri || !item.isVideo) {
+                    if (item.mediaUri != mediaUri || !item.isVideo || item.durationMs <= 0L) {
                         item
                     } else {
-                        val duration = if (item.durationMs > 0) item.durationMs else 0L
-                        val start = (item.trimStartMs + deltaStartMs).coerceIn(0L, (duration - 1000L).coerceAtLeast(0L))
-                        val end = (item.trimEndMs + deltaEndMs).coerceAtLeast(start + 1000L)
-                        item.copy(
-                            trimStartMs = start,
-                            trimEndMs = if (duration > 0) end.coerceAtMost(duration) else end
+                        val duration = item.durationMs
+                        val currentStart = item.trimStartMs.coerceIn(0L, (duration - 1000L).coerceAtLeast(0L))
+                        val requestedEnd = if (item.trimEndMs > 0L) item.trimEndMs else duration
+                        val currentEnd = requestedEnd.coerceIn(
+                            (currentStart + 1000L).coerceAtMost(duration),
+                            duration
                         )
+                        var start = currentStart
+                        var end = currentEnd
+                        if (deltaStartMs != 0L) {
+                            start = (start + deltaStartMs).coerceIn(0L, (end - 1000L).coerceAtLeast(0L))
+                        }
+                        if (deltaEndMs != 0L) {
+                            end = (end + deltaEndMs).coerceIn(
+                                (start + 1000L).coerceAtMost(duration),
+                                duration
+                            )
+                        }
+                        item.copy(trimStartMs = start, trimEndMs = end)
                     }
                 }
             )
@@ -240,7 +277,8 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
     private fun autoPickInternal(count: Int) {
         val current = _state.value
         val duplicates = runCatching { database.similarDuplicateUris() }.getOrDefault(emptySet())
-        val clean = current.items.filter { it.uriKey() !in duplicates }
+        val filtered = current.items.filter { it.uriKey() !in duplicates }
+        val clean = if (filtered.isEmpty()) current.items else filtered
         val ranked = clean.sortedWith(
             compareByDescending<ClipItem> { it.width.toLong() * it.height }
                 .thenByDescending { it.dateTaken }
@@ -417,7 +455,10 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
     fun setVignette(enabled: Boolean) = updateDraft { it.copy(vignette = enabled) }
     fun setGrain(enabled: Boolean) = updateDraft { it.copy(grain = enabled) }
     fun setLetterbox(enabled: Boolean) = updateDraft { it.copy(letterbox = enabled) }
-    fun setIncludeVideos(enabled: Boolean) = updateDraft { it.copy(includeVideos = enabled) }
+    fun setIncludeVideos(enabled: Boolean) {
+        updateDraft { it.copy(includeVideos = enabled) }
+        rebuildPlan()
+    }
     fun setUseVideoAudio(enabled: Boolean) = updateDraft { it.copy(useVideoAudio = enabled) }
     fun setMusicGain(value: Float) = updateDraft { it.copy(musicGain = value.coerceIn(0f, 1f)) }
     fun setMusicFade(enabled: Boolean) = updateDraft { it.copy(musicFade = enabled) }
@@ -442,16 +483,24 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(message = "اول منبع و رسانه‌های کلیپ را انتخاب کن") }
             return
         }
-        val videoItems = current.items.count { it.isVideo }
-        if (videoItems > 0 && !current.draft.includeVideos) {
-            _state.update { it.copy(message = "ویدیوها از کلیپ کنار گذاشته شده‌اند") }
+        val effectiveItems = if (current.draft.includeVideos) current.items else current.items.filterNot { it.isVideo }
+        if (effectiveItems.isEmpty()) {
+            _state.update { it.copy(message = "با کنار گذاشتن ویدیوها، رسانه‌ای برای ساخت کلیپ نمی‌ماند") }
+            return
+        }
+        if (current.jobs.any { it.isActive }) {
+            _state.update { it.copy(message = "یک کلیپ در حال ساخت است؛ ابتدا آن را لغو کن یا صبر کن تمام شود") }
+            return
+        }
+        if (!current.draft.includeVideos && current.items.any { it.isVideo }) {
+            _state.update { it.copy(message = "ویدیوها از این کلیپ کنار گذاشته می‌شوند") }
         }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val jobId = database.createClipJob(
                     current.draft.toJson(),
-                    ClipRenderWorker.itemsToJson(current.items),
-                    current.items.size
+                    ClipRenderWorker.itemsToJson(effectiveItems),
+                    effectiveItems.size
                 )
                 if (jobId > 0) {
                     ClipRenderScheduler.enqueue(getApplication(), jobId)
@@ -472,6 +521,13 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
             database.requestClipJobCancel(jobId)
             ClipRenderScheduler.cancel(getApplication())
             refreshJobs()
+            // اگر کارگر پیش از شروع لغو شده باشد، وضعیت را نهایی کن.
+            delay(2_500)
+            val status = runCatching { database.clipJob(jobId)?.third }.getOrNull()
+            if (status == "cancel_requested") {
+                database.finishClipJob(jobId, "canceled", "", "", 0L, 0L, "ساخت کلیپ لغو شد")
+                refreshJobs()
+            }
         }
     }
 

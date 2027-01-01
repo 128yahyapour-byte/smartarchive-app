@@ -112,8 +112,9 @@ class PlacesWorker(
     }
 
     private fun clusterBatch(database: ArchiveDatabase) {
+        val knownPlaces = database.allPlaces().toMutableList()
         database.nextPlaceClusterBatch(CLUSTER_BATCH).forEach { (mediaUri, location) ->
-            val existing = database.allPlaces()
+            val existing = knownPlaces
                 .map { it to haversineKm(it.latitude, it.longitude, location.first, location.second) }
                 .filter { it.second <= CLUSTER_RADIUS_KM }
                 .minByOrNull { it.second }
@@ -124,12 +125,25 @@ class PlacesWorker(
                     }.getOrNull()
                     val fallbackName = guess?.name?.takeIf { it.isNotBlank() }
                         ?: "مکان ${database.placeCount() + 1}"
-                    database.createPlace(
+                    val address = guess?.address.orEmpty()
+                    val createdId = database.createPlace(
                         name = fallbackName,
-                        address = guess?.address.orEmpty(),
+                        address = address,
                         latitude = location.first,
                         longitude = location.second
                     )
+                    knownPlaces.add(
+                        com.smartarchive.tv.data.PlaceSummary(
+                            id = createdId,
+                            name = fallbackName,
+                            address = address,
+                            latitude = location.first,
+                            longitude = location.second,
+                            mediaCount = 0,
+                            previewUri = null
+                        )
+                    )
+                    createdId
                 }
             database.assignPlace(mediaUri, placeId)
         }
@@ -179,7 +193,7 @@ class PlacesWorker(
         private const val CLUSTER_BATCH = 80
         private const val SUGGEST_BATCH = 120
         private const val GEOCODE_BATCH = 8
-        private const val WORK_BUDGET_NS = 60L * 1_000_000_000L
+        private const val WORK_BUDGET_NS = 180L * 1_000_000_000L
 
         fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
             val radius = 6371.0
@@ -202,7 +216,7 @@ object PlacesScheduler {
             .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, java.util.concurrent.TimeUnit.SECONDS)
             .build()
         androidx.work.WorkManager.getInstance(context.applicationContext)
-            .enqueueUniqueWork(UNIQUE_WORK_NAME, androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            .enqueueUniqueWork(UNIQUE_WORK_NAME, androidx.work.ExistingWorkPolicy.KEEP, request)
     }
 
     fun enqueueNextBatch(context: Context, retry: Boolean = false) {

@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -99,7 +100,7 @@ fun ArrangeView(
             plans.firstOrNull { it.id == watching.id }?.let { reportPlan = it }
         }
     }
-    LaunchedEffect(selectedPlan?.id, state.revision) {
+    LaunchedEffect(selectedPlan?.id) {
         val plan = selectedPlan ?: run {
             preview = null
             return@LaunchedEffect
@@ -107,6 +108,10 @@ fun ArrangeView(
         previewLoading = true
         try {
             preview = loadPreview(plan.id, 0)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            preview = null
         } finally {
             previewLoading = false
         }
@@ -255,7 +260,7 @@ fun ArrangeView(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 contentPadding = PaddingValues(bottom = 16.dp)
                             ) {
-                                items(errors.rows, key = { it.mediaName + it.error }) { row ->
+                                itemsIndexed(errors.rows, key = { index, row -> "$index-${row.mediaName}-${row.error}" }) { _, row ->
                                     Surface(color = Panel, shape = RoundedCornerShape(10.dp)) {
                                         Column(
                                             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),

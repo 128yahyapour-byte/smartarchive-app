@@ -72,7 +72,6 @@ class AutoBackupWorker(
         val sessionUri = sessionUri(database, sessionId) ?: return
         val sessionFolder = TreeFolder(resolver, Uri.parse(destination), Uri.parse(sessionUri))
         val mediaFolder = sessionFolder.findOrCreateFolder("media")
-
         database.nextAutoChangedBatch(sessionId, MEDIA_BATCH).forEach { entry ->
             try {
                 val name = "${sha1Hex(entry.uri)}${extensionFor(entry.mimeType)}"
@@ -104,10 +103,10 @@ class AutoBackupWorker(
                 if (readBack != expected) {
                     throw IOException("رونویسی این فایل ناقص ماند")
                 }
-                database.insertAutoBackupSessionFile(sessionId, entry, "media/$name", expected)
-                writeManifest(database, sessionFolder, sessionId)
+                database.insertAutoBackupSessionFile(sessionId, entry, "media/$name", copied, expected)
             } catch (error: Exception) {
                 database.incrementAutoBackupSessionFailed(sessionId)
+                database.recordAutoBackupAttempt(sessionId, entry.uri)
             }
         }
     }
@@ -143,6 +142,7 @@ class AutoBackupWorker(
     }
 
     private fun finishSession(database: ArchiveDatabase, sessionId: Long) {
+        persistManifest(database, sessionId)
         val historyId = sessionHistoryId(database, sessionId)
         val mediaCount = database.autoBackupSessionFileCount(sessionId)
         val failedCount = database.autoBackupSessionFailedCount(sessionId)
@@ -150,10 +150,22 @@ class AutoBackupWorker(
     }
 
     private fun abandonSession(database: ArchiveDatabase, sessionId: Long) {
+        persistManifest(database, sessionId)
         val historyId = sessionHistoryId(database, sessionId)
         val mediaCount = database.autoBackupSessionFileCount(sessionId)
         val failedCount = database.autoBackupSessionFailedCount(sessionId)
         database.finishAutoBackupSession(sessionId, historyId, mediaCount, mediaCount, failedCount)
+    }
+
+    private fun persistManifest(database: ArchiveDatabase, sessionId: Long) {
+        val destination = database.backupDestination()
+        val sessionUri = sessionUri(database, sessionId)
+        if (destination.isBlank() || sessionUri.isNullOrBlank()) return
+        runCatching {
+            val resolver = applicationContext.contentResolver
+            val sessionFolder = TreeFolder(resolver, Uri.parse(destination), Uri.parse(sessionUri))
+            writeManifest(database, sessionFolder, sessionId)
+        }
     }
 
     private fun sessionUri(database: ArchiveDatabase, sessionId: Long): String? = database.activeAutoBackupSessionUri(sessionId)

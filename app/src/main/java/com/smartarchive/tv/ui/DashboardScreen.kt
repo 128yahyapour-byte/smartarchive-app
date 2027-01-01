@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
@@ -190,7 +191,7 @@ fun DashboardView(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            items(cards, key = { it.title + it.targetSection }) { card ->
+            itemsIndexed(cards, key = { index, card -> "$index-${card.targetSection}-${card.title}" }) { _, card ->
                 var focused by remember { mutableStateOf(false) }
                 androidx.compose.material3.Card(
                     onClick = { onNavigate(card.targetSection) },

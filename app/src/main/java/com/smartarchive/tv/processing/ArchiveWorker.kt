@@ -149,6 +149,11 @@ class ArchiveWorker(
             if (!isStopped && database.heavyProcessingEnabled() && database.hasPendingWork()) {
                 ArchiveScheduler.enqueueNextBatch(applicationContext, analysisStep, deferForThermal)
             }
+            if (!isStopped && database.heavyProcessingEnabled()) {
+                if (database.pendingPlacesWork()) PlacesScheduler.schedule(applicationContext)
+                if (database.camerasPendingCount() > 0) CameraScheduler.schedule(applicationContext)
+                if (database.memoriesPendingCount() > 0) MemoriesScheduler.schedule(applicationContext)
+            }
             Result.success()
         } catch (error: CancellationException) {
             throw error

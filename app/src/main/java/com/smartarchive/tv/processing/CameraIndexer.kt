@@ -7,7 +7,7 @@ import androidx.exifinterface.media.ExifInterface
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.smartarchive.tv.data.ArchiveDatabase
-import java.io.IOException
+import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -20,30 +20,38 @@ class CameraIndexer(
 ) : CoroutineWorker(appContext, workerParams) {
     override suspend fun doWork(): Result {
         val database = ArchiveDatabase(applicationContext)
+        val deadline = System.nanoTime() + WORK_BUDGET_NS
         try {
-            if (database.camerasPendingCount() == 0) return Result.success()
             if (!database.heavyProcessingEnabled()) return Result.success()
-            database.nextCameraBatch(BATCH).forEach { uri ->
-                val camera = runCatching {
-                    applicationContext.contentResolver.openInputStream(Uri.parse(uri))?.use { stream ->
-                        val exif = ExifInterface(stream)
-                        val make = exif.getAttribute(ExifInterface.TAG_MAKE)?.trim().orEmpty()
-                        val model = exif.getAttribute(ExifInterface.TAG_MODEL)?.trim().orEmpty()
-                        when {
-                            make.isNotBlank() && model.isNotBlank() && model.startsWith(make) -> model
-                            make.isNotBlank() && model.isNotBlank() -> "$make $model"
-                            model.isNotBlank() -> model
-                            make.isNotBlank() -> make
-                            else -> null
+            while (!isStopped && database.heavyProcessingEnabled() &&
+                System.nanoTime() < deadline && database.camerasPendingCount() > 0
+            ) {
+                val batch = database.nextCameraBatch(BATCH)
+                if (batch.isEmpty()) break
+                batch.forEach { uri ->
+                    val camera = runCatching {
+                        applicationContext.contentResolver.openInputStream(Uri.parse(uri))?.use { stream ->
+                            val exif = ExifInterface(stream)
+                            val make = exif.getAttribute(ExifInterface.TAG_MAKE)?.trim().orEmpty()
+                            val model = exif.getAttribute(ExifInterface.TAG_MODEL)?.trim().orEmpty()
+                            when {
+                                make.isNotBlank() && model.isNotBlank() && model.startsWith(make) -> model
+                                make.isNotBlank() && model.isNotBlank() -> "$make $model"
+                                model.isNotBlank() -> model
+                                make.isNotBlank() -> make
+                                else -> null
+                            }
                         }
-                    }
-                }.getOrNull()
-                database.markCameraScanned(uri, camera)
+                    }.getOrNull()
+                    database.markCameraScanned(uri, camera)
+                }
             }
-            if (database.heavyProcessingEnabled() && database.camerasPendingCount() > 0) {
+            if (!isStopped && database.heavyProcessingEnabled() && database.camerasPendingCount() > 0) {
                 CameraScheduler.enqueueNextBatch(applicationContext)
             }
-        } catch (error: IOException) {
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
             if (database.heavyProcessingEnabled()) {
                 CameraScheduler.enqueueNextBatch(applicationContext, retry = true)
             }
@@ -54,7 +62,8 @@ class CameraIndexer(
     }
 
     companion object {
-        private const val BATCH = 60
+        private const val BATCH = 300
+        private const val WORK_BUDGET_NS = 180L * 1_000_000_000L
     }
 }
 
@@ -67,7 +76,7 @@ object CameraScheduler {
             .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
         androidx.work.WorkManager.getInstance(context.applicationContext)
-            .enqueueUniqueWork(UNIQUE_WORK_NAME, androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            .enqueueUniqueWork(UNIQUE_WORK_NAME, androidx.work.ExistingWorkPolicy.KEEP, request)
     }
 
     fun enqueueNextBatch(context: Context, retry: Boolean = false) {

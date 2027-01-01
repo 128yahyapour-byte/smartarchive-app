@@ -339,10 +339,49 @@ class BackupWorker(
         val dir = backupFolder(database)
         val resolver = applicationContext.contentResolver
         database.nextBackupVerifyBatch(VERIFY_BATCH).forEach { item ->
-            val child = dir.child(item.path.substringAfterLast('/'))
-            val ok = child != null && child.sizeBytes == item.sizeBytes &&
-                sha256Of(resolver.openInputStream(child.uri)) == item.sha256
+            val ok = try {
+                val child = resolveBackupChild(dir, item.path)
+                if (child == null) {
+                    false
+                } else {
+                    val digest = sha256AndSizeOf(resolver.openInputStream(child.uri))
+                    digest != null && digest.first == item.sizeBytes && digest.second == item.sha256
+                }
+            } catch (_: Exception) {
+                false
+            }
             database.markBackupVerified(item.path, ok)
+        }
+    }
+
+    /** مسیر نسبی manifest (مثل media/name.jpg) را از ریشهٔ جلسهٔ پشتیبان بازمی‌کند. */
+    private fun resolveBackupChild(root: TreeFolder, path: String): TreeChild? {
+        val segments = path.split('/').filter { it.isNotBlank() && it != "." && it != ".." }
+        if (segments.isEmpty()) return null
+        var folder = root
+        for (segment in segments.dropLast(1)) {
+            val child = folder.child(segment) ?: return null
+            if (child.mimeType != android.provider.DocumentsContract.Document.MIME_TYPE_DIR) return null
+            folder = TreeFolder(folder.resolver, root.treeUri, child.uri)
+        }
+        return folder.child(segments.last())?.takeIf {
+            it.mimeType != android.provider.DocumentsContract.Document.MIME_TYPE_DIR
+        }
+    }
+
+    private fun sha256AndSizeOf(stream: InputStream?): Pair<Long, String>? {
+        if (stream == null) return null
+        stream.use { input ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(64 * 1024)
+            var size = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+                size += read
+            }
+            return size to digest.digest().toHex()
         }
     }
 

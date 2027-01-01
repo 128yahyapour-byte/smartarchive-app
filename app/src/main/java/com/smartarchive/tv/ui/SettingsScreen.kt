@@ -216,7 +216,7 @@ fun SettingsView(
                         Text(
                             when (updatePhase) {
                                 "checking" -> "در حال بررسی…"
-                                "downloading" -> "در حال دانلود… $updateProgress٪"
+                                "downloading" -> "در حال دانلود… ${com.smartarchive.tv.data.toPersianDigits(updateProgress.toString())}٪"
                                 "up_to_date" -> "به‌روز است"
                                 "available" -> "دانلود نسخهٔ $updateVersionName"
                                 "downloaded" -> "نصب نسخهٔ $updateVersionName"

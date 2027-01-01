@@ -1,43 +1,38 @@
 # Smart Photo Archive (Android TV)
 
-A local-first photo and video archive built for Android TV, including the Netbox Shine U class of 2 GB RAM devices.
+A local-first photo and video archive built for Android TV, including the Netbox Shine U class of 2 GB RAM devices. Everything is designed for a D-pad remote, runs on the device, and keeps original files untouched unless you explicitly confirm an organize or cleanup action.
 
-## What is in this first version
+## Features
 
-- D-pad-first gallery grouped by month, progressively paged for large libraries, with simple collections. Tapping a photo or video opens a true edge-to-edge full-screen viewer: photos are decoded at display resolution (with EXIF rotation) through Coil with pinch/zoom/reset controls and fit-to-screen framing, and videos play full-screen through Media3 ExoPlayer with hardware decoding, fit-to-screen aspect ratio and remote-friendly controls. Details and archive actions stay available in a collapsible side panel.
-- Browse media granted through Android's media library permission and folders explicitly selected from internal or USB storage. Gallery and section thumbnails use Coil with memory caching and proper video-frame decoding instead of provider thumbnails, and the idle screensaver decodes images directly at screen resolution.
-- Local face detection and image labels using bundled ML Kit models plus a bundled half-precision
-  FaceNet-512 TensorFlow Lite model; no model download or account is required at runtime. Images
-  are decoded up to 1280 px with EXIF rotation applied, faces are detected in accurate landmark
-  mode, aligned on the eye line, and embedded locally. Videos are sampled at three points for
-  face detection. Each thumbnail is otherwise capped to keep peak memory low, and analysis runs
-  sequentially to bound memory on 2 GB TV boxes.
-- Automatic, on-device face grouping with conservative thresholds and age-gap-aware matching:
-  aligned face embeddings are compared with stored exemplars, uncertain matches are flagged for
-  review, and low-confidence matches across large time gaps also require consistent facial
-  geometry. User naming, merging, splitting, and confirmation are preserved across rescans and
-  model upgrades.
-- Curated visual understanding on-device: ML Kit image labeling and object detection are combined
-  with a deterministic label-intelligence pass that normalizes concepts to Persian, removes noisy
-  generic labels, derives a few high-precision scene/object categories (food, nature, animals,
-  vehicles, indoor, sports, music, clothing, city, art, people), and detects occasions such as
-  birthdays, weddings, parties, Christmas, Halloween, and graduations only when several visual cues
-  agree. Video labeling samples up to three frames and merges their evidence.
-- Resumable indexing plus low-memory AI batches of up to four media items per worker, scheduled as regular background WorkManager work. The queue persists across process death and device reboot and resumes when Android's scheduler allows it.
-- Original media is read-only; metadata, labels, and collections are stored in the app's private SQLite database.
+- **Timeline gallery**: month-grouped, progressively paged timeline with a full-screen viewer, EXIF-aware photos with zoom controls, and Media3 ExoPlayer video playback. Grid thumbnails use a bounded disk and memory cache tuned for very large libraries.
+- **Local face recognition**: ML Kit face detection (accurate mode, all landmarks and classifications) plus a bundled **ArcFace R100 (InsightFace, MS1MV3) INT8** TensorFlow Lite model with five-point alignment. Embeddings are grouped automatically with conservative, age-aware thresholds, and People lets you rename, merge, split, move, and review faces. Corrections survive rescans and model upgrades.
+- **Labels, scenes and occasions**: on-device ML Kit image labeling and object detection are refined into Persian labels and high-precision categories/occasions. Videos are sampled at several frames for faces, labels, and scene changes with storyboard thumbnails.
+- **Search and saved filters**: search by file name, person, label, date range, and media type; inspect why each result matched, correct wrong labels, save filter presets, and multi-select results for collections or clips.
+- **Places in Persian**: reads GPS from original EXIF (using `ACCESS_MEDIA_LOCATION` for MediaStore items), clusters nearby photos, and resolves Persian place names/addresses through Android Geocoder, OpenStreetMap Nominatim (cached), and a bundled offline Persian/World city index. Photos without location receive time-cluster place suggestions you can accept or dismiss.
+- **Memories, cameras, favorites**: “On this day” memories for past years (matching today's month and day), grouping by camera make/model from EXIF, favorites with their own slideshow source, manual tags, and sensitive flags.
+- **Duplicates and similarity**: exact duplicates, similar photos, and similar video scenes are grouped with metadata and location shown side by side.
+- **Safe cleanup with USB backup**: before deleting any files you selected, the app copies and verifies them on a USB SAF folder, asks for explicit confirmation, verifies each file again before deletion, and records per-file results in cleanup history. Restore lists backup and cleanup sessions on the drive, skips existing destination names, and verifies hashes.
+- **USB backup, verify and restore**: exports archive catalog/tags, thumbnails, and selected media to a USB tree URI, verifies every file with SHA-256 after writing, and writes a manifest used for later restore and re-verification. Optional periodic auto-backup backs up only new/changed non-sensitive media (24 hours or 7 days) and records each run in history.
+- **Folder arrangement**: builds a preview plan from date-based folder names with optional dominant tag/place suffixes and 1,000-file folder limits; after explicit confirmation, tree-source files are moved in the background with `DocumentsContract.moveDocument`, resumable across restarts, and archive URIs are updated.
+- **Clip studio**: builds 1080p/30fps H.264 MP4 clips on device with MediaCodec/MediaMuxer from photos and trimmed video segments, optional background music, beat detection and beat-snapped cuts, cinematic transitions and looks, camera motion, Persian title/end cards and captions, automatic clip selection from a person/memories/search, a timeline editor, and progress with cancel/resume.
+- **Screensaver, dashboard, file manager, updater**: idle DreamService slideshow excluding sensitive media, archive health dashboard, read-only file browser, and in-app update checks/download/install from the configured manifest with a GitHub releases fallback.
+- **Heavy processing mode**: start full-screen processing mode to block app navigation, keep the screen on, close other background apps, and speed up scanning/analysis; stop it at any time to keep the app fast, or exit the window while processing continues in the background. New/changed media are picked up by an incremental MediaStore scan on resume.
 
-Face detection finds faces; face identity grouping is automatic but conservative, and like any
-on-device model it can be wrong across extreme age gaps, heavy occlusion, or very small faces.
-Matches remain reviewable in the People section. Occasion tags are derived from visual cues and
-are deliberately conservative; they are not ground truth and remain editable as labels. The
-default image-labeling model provides general object/scene labels, not guaranteed perfect
-classifications. Video files are catalogued and playable; their faces and labels are sampled
-from up to three frames.
+## On-device processing
+
+- Indexing is checkpointed in the app database and runs as WorkManager background jobs that continue after process death or reboot. Heavy analysis runs in time-budgeted batches with thermal deferral and memory safeguards for 2 GB devices.
+- The ArcFace R100 model is fetched by the release workflow from Hugging Face (`marcelohaps/face-recognition-bench-models/tflite/arcface_r100_int8.tflite`, 65,882,880 bytes, SHA-256 `e5cd4355da3a214dbaa81202422b4b12e08bba910cdea21c82cb00a1f38fa7d4`). Its InsightFace license is for non-commercial/research use.
+- Face detection finds faces; identity grouping is conservative and can be wrong across extreme age gaps, occlusion, or very small faces. Matches remain reviewable in People.
+- Network access is optional: update checks, optional Nominatim reverse geocoding, and the GitHub fallback manifest are the only network uses. All other processing stays local.
 
 ## Build
 
-Open the repository in Android Studio with JDK 17 and Android SDK 35 installed, then build the `app` debug variant and run unit tests with `./gradlew testDebugUnitTest` (after generating the Gradle wrapper, or from Android Studio). The app targets Android TV 14 and supports Android 10+.
+Open the repository in Android Studio with JDK 17 and Android SDK 35 installed, or run the GitHub Actions release workflow which downloads the ArcFace model, runs unit tests, builds and signs the release APK, and publishes `app.apk` and `version.json` to the `latest` release tag.
 
-The pure-Kotlin decision logic for face matching (age-gap thresholds and geometry gating) and visual label/occasion refinement is covered by JVM unit tests under `app/src/test`.
+```bash
+./gradlew testReleaseUnitTest assembleRelease
+```
 
-On the box, grant photo/video access or add a local/USB folder. Indexing is intentionally incremental and may take a long time on a low-power TV box. Android can defer background work; the app resumes from its persisted queue when the system schedules it.
+Pure-Kotlin decision logic for face matching and label/occasion refinement is covered by JVM unit tests under `app/src/test`.
+
+On the TV box, grant photo/video access or add a local/USB folder. Indexing is incremental and may take a long time on a low-power box; the app resumes from its persisted queue whenever Android schedules background work.

@@ -65,11 +65,13 @@ class ArrangeMoveWorker(
                 val sourceUri = Uri.parse(item.mediaUri)
                 val documentId = DocumentsContract.getDocumentId(sourceUri)
                 val treeId = DocumentsContract.getTreeDocumentId(treeUri)
+                val volumePrefix = treeId.substringBefore(':', "")
                 val path = documentId.substringAfter(':', "")
-                val parentDocId = if (path.contains('/')) {
-                    "$treeId:${path.substringBeforeLast('/')}"
-                } else {
-                    treeId
+                val parentPath = path.substringBeforeLast('/', "")
+                val parentDocId = when {
+                    parentPath.isBlank() -> treeId
+                    volumePrefix.isNotBlank() -> "$volumePrefix:$parentPath"
+                    else -> parentPath
                 }
                 val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
                 val movedUri = DocumentsContract.moveDocument(resolver, sourceUri, parentUri, target.documentUri)
@@ -97,7 +99,7 @@ object ArrangeScheduler {
             .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, java.util.concurrent.TimeUnit.SECONDS)
             .build()
         androidx.work.WorkManager.getInstance(context.applicationContext)
-            .enqueueUniqueWork(UNIQUE_WORK_NAME, androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            .enqueueUniqueWork(UNIQUE_WORK_NAME, androidx.work.ExistingWorkPolicy.KEEP, request)
     }
 
     fun enqueueNextBatch(context: Context, retry: Boolean = false) {

@@ -75,8 +75,8 @@ fun PlacesView(
     loadPlaces: suspend (Int) -> PlacesPage,
     loadPlaceMedia: suspend (Long, Int) -> MediaPage,
     loadPlaceSuggestions: suspend (Long, Int) -> PlaceSuggestionsPage,
-    onAcceptSuggestion: (String) -> Unit,
-    onDismissSuggestion: (String) -> Unit,
+    onAcceptSuggestion: suspend (String) -> Unit,
+    onDismissSuggestion: suspend (String) -> Unit,
     onOpen: (MediaEntry) -> Unit,
     onStarted: () -> Unit,
     onRefresh: () -> Unit
@@ -84,6 +84,7 @@ fun PlacesView(
     var places by remember { mutableStateOf<List<PlaceSummary>>(emptyList()) }
     var placesHasMore by remember { mutableStateOf(false) }
     var placesLoading by remember { mutableStateOf(false) }
+    var placeMediaLoading by remember { mutableStateOf(false) }
     var selectedPlace by remember { mutableStateOf<PlaceSummary?>(null) }
     var placeMedia by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
     var placeMediaHasMore by remember { mutableStateOf(false) }
@@ -139,11 +140,16 @@ fun PlacesView(
 
     fun loadMorePlaceMedia() {
         val placeId = selectedPlace?.id ?: return
-        if (placeMediaHasMore) {
+        if (placeMediaHasMore && !placeMediaLoading) {
+            placeMediaLoading = true
             scope.launch {
-                val page = loadPlaceMedia(placeId, placeMedia.size)
-                placeMedia = (placeMedia + page.entries).distinctBy { it.uri }
-                placeMediaHasMore = page.hasMore
+                try {
+                    val page = loadPlaceMedia(placeId, placeMedia.size)
+                    placeMedia = (placeMedia + page.entries).distinctBy { it.uri }
+                    placeMediaHasMore = page.hasMore
+                } finally {
+                    placeMediaLoading = false
+                }
             }
         }
     }
@@ -282,12 +288,26 @@ fun PlacesView(
                             PlaceSuggestionCard(
                                 suggestion = suggestion,
                                 onAccept = {
-                                    onAcceptSuggestion(suggestion.mediaUri)
-                                    placeRevision += 1
+                                    scope.launch {
+                                        try {
+                                            onAcceptSuggestion(suggestion.mediaUri)
+                                        } catch (error: kotlinx.coroutines.CancellationException) {
+                                            throw error
+                                        } catch (_: Exception) {
+                                        }
+                                        placeRevision += 1
+                                    }
                                 },
                                 onDismiss = {
-                                    onDismissSuggestion(suggestion.mediaUri)
-                                    placeRevision += 1
+                                    scope.launch {
+                                        try {
+                                            onDismissSuggestion(suggestion.mediaUri)
+                                        } catch (error: kotlinx.coroutines.CancellationException) {
+                                            throw error
+                                        } catch (_: Exception) {
+                                        }
+                                        placeRevision += 1
+                                    }
                                 }
                             )
                         }

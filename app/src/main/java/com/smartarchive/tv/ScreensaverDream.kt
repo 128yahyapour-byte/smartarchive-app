@@ -29,10 +29,15 @@ class ScreensaverDream : DreamService() {
         image = findViewById(R.id.dream_image)
         database = ArchiveDatabase(this)
         if (!database!!.screensaverEnabled()) {
-            // خاموش از تنظیمات برنامه: نمایش چیزی انجام نمی‌شود.
+            // خاموش از تنظیمات برنامه: محافظ صفحه بسته می‌شود تا صفحه سیاه نماند.
+            finish()
             return
         }
         playlist = database!!.screensaverPlaylist()
+        if (playlist.isEmpty()) {
+            finish()
+            return
+        }
         showNext()
     }
 
@@ -43,6 +48,7 @@ class ScreensaverDream : DreamService() {
         database = null
         image?.setImageDrawable(null)
         image = null
+        currentBitmap?.let { bitmap -> runCatching { bitmap.recycle() } }
         currentBitmap = null
         super.onDetachedFromWindow()
     }
@@ -51,29 +57,27 @@ class ScreensaverDream : DreamService() {
         val db = database ?: return
         val currentImage = image ?: return
         if (playlist.isEmpty()) {
-            playlist = db.screensaverPlaylist()
-            if (playlist.isEmpty()) {
-                mainHandler.postDelayed(advance, RETRY_MS)
-                return
-            }
-            index = 0
+            finish()
+            return
         }
         val uri = playlist[index % playlist.size]
         index = (index + 1) % playlist.size
-        loader.execute {
-            val bitmap = decodeDreamImage(uri)
-            mainHandler.post {
-                if (image !== currentImage || database !== db) return@post
-                if (bitmap == null) {
-                    // این فایل قابل خواندن نیست؛ از فهرست حذف و فایل بعدی را نشان بده.
-                    playlist = playlist - uri
-                    showNext()
-                } else {
-                    currentImage.setImageBitmap(bitmap)
-                    currentImage.imageAlpha = IMAGE_ALPHA
-                    currentBitmap = bitmap
-                    mainHandler.removeCallbacks(advance)
-                    mainHandler.postDelayed(advance, INTERVAL_MS)
+        runCatching {
+            loader.execute {
+                val bitmap = decodeDreamImage(uri)
+                mainHandler.post {
+                    if (image !== currentImage || database !== db) return@post
+                    if (bitmap == null) {
+                        // این فایل قابل خواندن نیست؛ از فهرست حذف و فایل بعدی را نشان بده.
+                        playlist = playlist - uri
+                        if (playlist.isEmpty()) finish() else showNext()
+                    } else {
+                        currentImage.setImageBitmap(bitmap)
+                        currentImage.imageAlpha = IMAGE_ALPHA
+                        currentBitmap = bitmap
+                        mainHandler.removeCallbacks(advance)
+                        mainHandler.postDelayed(advance, INTERVAL_MS)
+                    }
                 }
             }
         }
@@ -105,7 +109,6 @@ class ScreensaverDream : DreamService() {
 
     companion object {
         private const val INTERVAL_MS = 12_000L
-        private const val RETRY_MS = 60_000L
         private const val IMAGE_ALPHA = 150
         private const val MAX_DECODE_SIDE = 1920
     }

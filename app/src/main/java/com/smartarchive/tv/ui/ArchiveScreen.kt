@@ -245,8 +245,8 @@ fun ArchiveScreen(
     loadPlaceMedia: suspend (Long, Int) -> MediaPage,
     loadPlaceSuggestions: suspend (Long, Int) -> PlaceSuggestionsPage,
     loadMediaLocation: suspend (String) -> MediaLocation?,
-    onAcceptPlaceSuggestion: (String) -> Unit,
-    onDismissPlaceSuggestion: (String) -> Unit,
+    onAcceptPlaceSuggestion: suspend (String) -> Unit,
+    onDismissPlaceSuggestion: suspend (String) -> Unit,
     onOpenPlaces: () -> Unit,
     onRefreshPlaces: () -> Unit,
     onSetScreensaverEnabled: (Boolean) -> Unit,
@@ -575,6 +575,22 @@ fun ArchiveScreen(
                                 style = TvButtonStyle.Primary,
                                 dense = true
                             )
+                        }
+                        ArchiveSection.Search -> {
+                            TvButton(
+                                text = if (selectionMode) "لغو انتخاب" else "انتخاب چندتایی",
+                                onClick = { if (selectionMode) exitSelectionMode() else selectionMode = true },
+                                style = TvButtonStyle.Secondary,
+                                dense = true
+                            )
+                            if (selectionMode && selectedUris.isNotEmpty()) {
+                                TvButton(
+                                    text = "افزودن ${selectedUris.size} به مجموعه",
+                                    onClick = { showMultiAdd = true },
+                                    style = TvButtonStyle.Primary,
+                                    dense = true
+                                )
+                            }
                         }
                         ArchiveSection.Collections -> {
                             if (currentCollection == null) {
@@ -1632,7 +1648,7 @@ private fun GalleryOnboardingState(
                     style = TvButtonStyle.Ghost
                 )
             }
-            if (!canReadMedia && !canReadMediaLocation) {
+            if (canReadMedia && !canReadMediaLocation) {
                 Text(
                     text = "نمایش مکان عکس‌ها پس از فعال‌کردن اجازهٔ مکان رسانه‌ها در دسترس می‌شود.",
                     color = AppMuted,

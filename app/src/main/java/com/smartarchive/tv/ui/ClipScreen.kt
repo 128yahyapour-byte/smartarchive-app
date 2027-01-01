@@ -425,7 +425,11 @@ fun ClipSectionView(
                         color = AppAccent,
                         trackColor = AppBorder
                     )
-                    Text("${job.progress}٪", color = AppText, fontSize = 14.sp)
+                    Text(
+                        if (job.status == "cancel_requested") "در حال لغو…" else "${job.progress}٪",
+                        color = AppText,
+                        fontSize = 14.sp
+                    )
                     TvButton(text = "لغو", onClick = { clip.cancelRender(job.id) }, style = TvButtonStyle.Danger, dense = true)
                 }
             }
