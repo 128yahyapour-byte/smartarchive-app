@@ -341,16 +341,19 @@ class BackupWorker(
         }
     }
 
+    private var verifyFolderKey: String? = null
+    private var verifyFolderFiles: Map<String, String>? = null
+
     private fun processVerifyBatch(database: ArchiveDatabase) {
         val dir = backupFolder(database)
         val resolver = applicationContext.contentResolver
         database.nextBackupVerifyBatch(VERIFY_BATCH).forEach { item ->
             val ok = try {
-                val child = resolveBackupChild(dir, item.path)
-                if (child == null) {
+                val uri = resolveBackupFileUri(dir, item.path)
+                if (uri == null) {
                     false
                 } else {
-                    val digest = sha256AndSizeOf(resolver.openInputStream(child.uri))
+                    val digest = sha256AndSizeOf(resolver.openInputStream(uri))
                     digest != null && digest.first == item.sizeBytes && digest.second == item.sha256
                 }
             } catch (_: Exception) {
@@ -361,18 +364,22 @@ class BackupWorker(
     }
 
     /** مسیر نسبی manifest (مثل media/name.jpg) را از ریشهٔ جلسهٔ پشتیبان بازمی‌کند. */
-    private fun resolveBackupChild(root: TreeFolder, path: String): TreeChild? {
+    private fun resolveBackupFileUri(root: TreeFolder, path: String): android.net.Uri? {
         val segments = path.split('/').filter { it.isNotBlank() && it != "." && it != ".." }
         if (segments.isEmpty()) return null
+        val directorySegments = segments.dropLast(1)
         var folder = root
-        for (segment in segments.dropLast(1)) {
+        for (segment in directorySegments) {
             val child = folder.child(segment) ?: return null
             if (child.mimeType != android.provider.DocumentsContract.Document.MIME_TYPE_DIR) return null
             folder = TreeFolder(folder.resolver, root.treeUri, child.uri)
         }
-        return folder.child(segments.last())?.takeIf {
-            it.mimeType != android.provider.DocumentsContract.Document.MIME_TYPE_DIR
+        val directoryKey = folder.documentUri.toString()
+        if (verifyFolderKey != directoryKey) {
+            verifyFolderKey = directoryKey
+            verifyFolderFiles = folder.childFileUrisByName()
         }
+        return verifyFolderFiles?.get(segments.last())?.let { android.net.Uri.parse(it) }
     }
 
     private fun sha256AndSizeOf(stream: InputStream?): Pair<Long, String>? {

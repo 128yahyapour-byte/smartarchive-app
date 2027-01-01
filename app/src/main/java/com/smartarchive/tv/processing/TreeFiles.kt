@@ -52,6 +52,30 @@ class TreeFolder(
 
     fun child(name: String): TreeChild? = children().firstOrNull { it.name == name }
 
+    /** نقشهٔ سبک نام → URI فقط برای فایل‌های یک پوشه؛ برای بررسی دسته‌های بزرگ manifest. */
+    fun childFileUrisByName(): Map<String, String> {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        resolver.query(childrenUri, projection, null, null, null)?.use { rows ->
+            val nameColumn = rows.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val idColumn = rows.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val mimeColumn = rows.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val result = HashMap<String, String>(maxOf(16, rows.count))
+            while (rows.moveToNext()) {
+                val name = rows.getString(nameColumn) ?: continue
+                val id = rows.getString(idColumn) ?: continue
+                val mime = rows.getString(mimeColumn) ?: ""
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                result[name] = DocumentsContract.buildDocumentUriUsingTree(treeUri, id).toString()
+            }
+            return result
+        } ?: throw IOException("مسیر انتخاب‌شده در دسترس نیست")
+    }
+
     fun createFolder(name: String): TreeFolder {
         val created = DocumentsContract.createDocument(
             resolver,
