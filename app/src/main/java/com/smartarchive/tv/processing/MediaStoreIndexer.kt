@@ -120,7 +120,20 @@ object MediaStoreIndexer {
         return true
     }
 
-    fun scanFolderDirectory(context: Context, database: ArchiveDatabase, treeUriString: String, directoryUriString: String) {
+    /**
+     * فهرست‌سازی یک پوشهٔ SAF با دو ویژگی مهم برای آرشیوهای بزرگ:
+     * ۱) قابل‌ادامه است — هر بار از ردیفی که در scan_state ثبت شده ادامه می‌دهد،
+     * بنابراین پوشه‌ای با ده‌ها هزار فایل چند بار قطع‌ووصل نمی‌شود و از نو شروع نمی‌شود.
+     * ۲) زمان‌بندی‌شده است — پس از گذشت مهلت (deadlineNs) می‌ایستد تا حلقهٔ تحلیل
+     * چهره در همان گردش هم فرصت اجرا داشته باشد.
+     */
+    fun scanFolderDirectory(
+        context: Context,
+        database: ArchiveDatabase,
+        treeUriString: String,
+        directoryUriString: String,
+        deadlineNs: Long = Long.MAX_VALUE
+    ) {
         val treeUri = Uri.parse(treeUriString)
         val directoryUri = Uri.parse(directoryUriString)
         val documentId = DocumentsContract.getDocumentId(directoryUri)
@@ -135,6 +148,11 @@ object MediaStoreIndexer {
         val cursor = context.contentResolver.query(childrenUri, projection, null, null, null)
             ?: throw IOException("Folder provider did not return a cursor")
 
+        // نقطهٔ ادامه: شمار ردیف‌هایی که در گردش‌های قبلی کامل پردازش شده‌اند.
+        val resumeKey = "dir:$directoryUriString"
+        val (resumeRows, resumeDone) = database.storeScanState(resumeKey)
+        val startRow = if (resumeDone) 0L else resumeRows
+
         cursor.use { rows ->
             val idColumn = rows.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameColumn = rows.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
@@ -142,8 +160,16 @@ object MediaStoreIndexer {
             val modifiedColumn = rows.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
             val sizeColumn = rows.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
             val batch = ArrayList<MediaEntry>()
+            var processed = 0L
+            var overDeadline = false
 
             while (rows.moveToNext()) {
+                processed += 1
+                if (processed <= startRow) continue
+                if (System.nanoTime() >= deadlineNs) {
+                    overDeadline = true
+                    break
+                }
                 val documentId = rows.getString(idColumn) ?: continue
                 val name = rows.getString(nameColumn) ?: "بدون نام"
                 val mime = rows.getString(mimeColumn) ?: "application/octet-stream"
@@ -173,6 +199,13 @@ object MediaStoreIndexer {
                 }
             }
             database.upsertMediaBatch(batch)
+
+            if (overDeadline) {
+                // ردیف جاری خوانده شده ولی پردازش نشده؛ از آن دوباره شروع می‌شود.
+                database.updateScanState(resumeKey, processed - 1, false)
+                return
+            }
+            database.updateScanState(resumeKey, processed, true)
         }
         database.markDirectoryScanned(treeUriString, directoryUriString)
     }

@@ -1168,16 +1168,40 @@ private fun ProcessingModeOverlay(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        StatusPill(
+                            text = "${toPersianDigits(state.counts.faces.toString())} چهرهٔ شناسایی‌شده",
+                            dotColor = if (state.counts.faces > 0) AppAccent else AppMuted,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatusPill(
+                            text = "${toPersianDigits(state.counts.people.toString())} گروه افراد",
+                            dotColor = if (state.counts.people > 0) AppAccent else AppMuted,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     when {
                         scanning -> Text(
-                            text = "در حال فهرست‌سازی «${state.scanningSourceLabel}» · ${toPersianDigits(pendingScan.toString())} پوشه مانده",
+                            text = "در حال فهرست‌سازی «${state.scanningSourceLabel}» · ${toPersianDigits(pendingScan.toString())} پوشه مانده" +
+                                if (state.counts.faces > 0) {
+                                    " · ${toPersianDigits(state.counts.faces.toString())} چهره تا این لحظه"
+                                } else {
+                                    ""
+                                },
                             color = AppAccent,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             textAlign = TextAlign.Center
                         )
                         hasPending -> Text(
-                            text = "پردازش در پس‌زمینه ادامه دارد؛ چهره‌ها و برچسب‌ها به‌تدریج آماده می‌شوند.",
+                            text = if (state.counts.faces > 0) {
+                                "پردازش ادامه دارد؛ ${toPersianDigits(state.counts.faces.toString())} چهره شناسایی شده و بخش «افراد» به‌تدریج پر می‌شود."
+                            } else {
+                                "پردازش در پس‌زمینه ادامه دارد؛ چهره‌ها و برچسب‌ها به‌تدریج آماده می‌شوند."
+                            },
                             color = AppMuted,
                             fontSize = 13.sp,
                             textAlign = TextAlign.Center

@@ -17,7 +17,6 @@ class ArchiveWorker(
         val database = ArchiveDatabase(applicationContext)
         val startedAt = System.nanoTime()
         val overallDeadline = startedAt + WORK_BUDGET_NS
-        val scanDeadline = startedAt + SCAN_SLICE_NS
         var analysisStep = false
         var deferForThermal = false
         var analyzer: MediaAnalyzer? = null
@@ -29,42 +28,13 @@ class ArchiveWorker(
 
         return try {
             if (!database.heavyProcessingEnabled()) return Result.success()
-            // ۱) فهرست‌سازی: پوشه‌های SAF و دسته‌های بزرگ MediaStore، حداکثر یک‌سوم زمان این گردش.
-            // دسته‌ها بزرگ‌تر شده‌اند تا یافتن ۸۸ هزار عکس چند دقیقه طول بکشد، نه چند ساعت.
-            var scanning = true
-            while (scanning && !isStopped && database.heavyProcessingEnabled() && System.nanoTime() < scanDeadline) {
-                scanning = false
-                val directory = database.nextUnscannedDirectory()
-                if (directory != null) {
-                    scanning = true
-                    try {
-                        MediaStoreIndexer.scanFolderDirectory(
-                            applicationContext,
-                            database,
-                            directory.first,
-                            directory.second
-                        )
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (_: Exception) {
-                        // پوشه در دسترس نیست (درایو جدا شده یا پوشه حذف شده)؛ آن را رد می‌کنیم تا
-                        // صف تحلیل رسانه‌های محلی به‌خاطر یک پوشهٔ ناموجود متوقف نماند.
-                        database.markDirectoryScanned(directory.first, directory.second)
-                    }
-                } else {
-                    val key = database.nextPendingStoreKey()
-                    if (key != null) {
-                        scanning = true
-                        MediaStoreIndexer.scanNextBatch(applicationContext, database, key)
-                    }
-                }
-            }
-
-            // ۲) تحلیل چهره/برچسب: تا پایان بودجهٔ زمانی این گردش ادامه پیدا می‌کند تا آرشیوهای
-            // بسیار بزرگ به‌جای چند هفته، در چند ساعت تحلیل شوند.
+            // ۱) تحلیل چهره/برچسب «قبل از» فهرست‌سازی اجرا می‌شود تا فهرست‌سازی یک پوشهٔ
+            // بزرگ USB هرگز مانع ظاهرشدن تدریجی افراد در بخش «افراد» نشود.
+            // رسانه‌هایی که هنوز فهرست نشده‌اند در همین حلقه بلافاصله رد می‌شوند.
+            val analysisDeadline = startedAt + WORK_BUDGET_NS - SCAN_SLICE_NS
             var consecutiveIoFailures = 0
             var analyzerInitFailed = false
-            while (!isStopped && database.heavyProcessingEnabled() && System.nanoTime() < overallDeadline) {
+            while (!isStopped && database.heavyProcessingEnabled() && System.nanoTime() < analysisDeadline) {
                 val item = database.nextUnanalyzed() ?: break
                 val activeAnalyzer = try {
                     currentAnalyzer()
@@ -116,6 +86,38 @@ class ArchiveWorker(
             if (analyzerInitFailed) {
                 // با عقب‌نشینی نمایی دوباره تلاش می‌شود؛ صف و پرچم‌ها دست‌نخورده می‌مانند.
                 return Result.retry()
+            }
+
+            // ۲) فهرست‌سازی در زمان باقی‌مانده (حدود یک دقیقه): پوشه‌های SAF قابل‌ادامه‌اند و
+            // دسته‌های MediaStore هم ادامه‌پذیر؛ پوشهٔ نیمه‌کاره در گردش بعدی از همان‌جا ادامه می‌یابد.
+            var scanning = true
+            while (scanning && !isStopped && database.heavyProcessingEnabled() && System.nanoTime() < overallDeadline) {
+                scanning = false
+                val directory = database.nextUnscannedDirectory()
+                if (directory != null) {
+                    scanning = true
+                    try {
+                        MediaStoreIndexer.scanFolderDirectory(
+                            applicationContext,
+                            database,
+                            directory.first,
+                            directory.second,
+                            overallDeadline
+                        )
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        // پوشه در دسترس نیست (درایو جدا شده یا پوشه حذف شده)؛ آن را رد می‌کنیم تا
+                        // صف تحلیل رسانه‌های محلی به‌خاطر یک پوشهٔ ناموجود متوقف نماند.
+                        database.markDirectoryScanned(directory.first, directory.second)
+                    }
+                } else {
+                    val key = database.nextPendingStoreKey()
+                    if (key != null) {
+                        scanning = true
+                        MediaStoreIndexer.scanNextBatch(applicationContext, database, key)
+                    }
+                }
             }
 
             // ۳) صحنه‌های ویدیو و مشابه‌ها در زمان باقی‌مانده.
@@ -210,17 +212,16 @@ class ArchiveWorker(
                 true
             }
         }
-        val includeLabels = !item.analyzed || needsLabels
-        val result = analyzer.analyze(
-            item.uri,
-            item.isVideo,
-            includeLabels = includeLabels
-        )
-        if (item.analyzed && !includeLabels) {
+        if (item.analyzed) {
+            // دور دوم فقط چهره‌ها (مدل امبدینگ عوض شده یا چهره‌ها ناقص‌اند).
+            val result = analyzer.analyze(item.uri, item.isVideo, includeLabels = false)
             database.markFacesIndexed(item.uri, result.faces)
-        } else {
-            database.markAnalyzed(item.uri, result.faces, result.labels)
+            return true
         }
+        // دور اول: فقط چهره و بردار هویت — برچسب‌ها به دور دوم موکول می‌شود تا
+        // بخش «افراد» بدون انتظار برای برچسب‌گذاری کل آرشیو، زود پر شود.
+        val result = analyzer.analyze(item.uri, item.isVideo, includeLabels = false)
+        database.markAnalyzed(item.uri, result.faces, emptyList(), labelsDeferred = true)
         return true
     }
 

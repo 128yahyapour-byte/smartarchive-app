@@ -967,7 +967,10 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
     fun hasSources(): Boolean = scalar("SELECT COUNT(*) FROM sources") > 0
 
     fun nextPendingStoreKey(): String? = readableDatabase.rawQuery(
-        "SELECT state_key FROM scan_state WHERE done=0 ORDER BY CASE state_key WHEN 'images' THEN 0 ELSE 1 END LIMIT 1",
+        // کلیدهای «dir:…» نقطهٔ ادامهٔ فهرست‌سازی پوشه‌ها هستند و در اینجا نباید به‌عنوان
+        // دستهٔ MediaStore خوانده شوند.
+        "SELECT state_key FROM scan_state WHERE done=0 AND state_key IN ('images','videos') " +
+            "ORDER BY CASE state_key WHEN 'images' THEN 0 ELSE 1 END LIMIT 1",
         null
     ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
 
@@ -1081,7 +1084,12 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         ).use { cursor -> if (cursor.moveToFirst()) cursor.toMediaEntry() else null }
     }
 
-    fun markAnalyzed(uri: String, faces: List<DetectedFace>, labels: List<Pair<String, Float>>) {
+    fun markAnalyzed(
+        uri: String,
+        faces: List<DetectedFace>,
+        labels: List<Pair<String, Float>>,
+        labelsDeferred: Boolean = false
+    ) {
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -1092,7 +1100,9 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
                 ContentValues().apply {
                     put("analyzed", 1)
                     put("analysis_error", "")
-                    put("label_model", VISUAL_LABEL_MODEL_VERSION)
+                    // در دور اول فقط چهره‌ها تحلیل می‌شوند؛ label_model صفر می‌ماند تا
+                    // برچسب‌گذاری در دور دوم (بعد از چهره‌های کل آرشیو) انجام شود.
+                    put("label_model", if (labelsDeferred) 0 else VISUAL_LABEL_MODEL_VERSION)
                 },
                 "uri=?",
                 arrayOf(uri)
@@ -2138,8 +2148,10 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
             "SELECT COUNT(*) FROM media INDEXED BY media_analysis_state_idx WHERE analyzed=0 OR faces_indexed=0 OR face_embedding_model<>$FACE_EMBEDDING_MODEL_VERSION OR label_model<>$VISUAL_LABEL_MODEL_VERSION"
         )
         val pendingDirs = scalar("SELECT COUNT(*) FROM scan_dirs WHERE scanned=0")
-        val pendingStore = scalar("SELECT COUNT(*) FROM scan_state WHERE done=0")
-        return ArchiveCounts(mediaCount, pendingAnalysis, pendingDirs + pendingStore)
+        val pendingStore = scalar("SELECT COUNT(*) FROM scan_state WHERE done=0 AND state_key IN ('images','videos')")
+        val faces = scalar("SELECT COUNT(*) FROM person_faces")
+        val people = scalar("SELECT COUNT(*) FROM people p WHERE EXISTS(SELECT 1 FROM person_faces f WHERE f.person_id=p.id)")
+        return ArchiveCounts(mediaCount, pendingAnalysis, pendingDirs + pendingStore, faces, people)
     }
 
     /** شمار رسانه‌ها و صف تحلیل هر منبع (دستگاه یا هر پوشهٔ USB) برای نمایش در رابط. */
@@ -2172,7 +2184,7 @@ class ArchiveDatabase(context: Context) : SQLiteOpenHelper(context, "archive.db"
         )
         if (pendingAnalysis > 0) return true
         val pendingScan = scalar("SELECT EXISTS(SELECT 1 FROM scan_dirs WHERE scanned=0)") +
-            scalar("SELECT EXISTS(SELECT 1 FROM scan_state WHERE done=0)")
+            scalar("SELECT EXISTS(SELECT 1 FROM scan_state WHERE done=0 AND state_key IN ('images','videos'))")
         if (pendingScan > 0) return true
         val pendingScenes = !isVideoSceneProcessingPaused() && scalar(
             """SELECT EXISTS(SELECT 1 FROM media m LEFT JOIN video_scene_state s ON s.media_uri=m.uri

@@ -29,7 +29,11 @@ data class ArchiveCollection(
 data class ArchiveCounts(
     val media: Int,
     val pendingAnalysis: Int,
-    val pendingScan: Int
+    val pendingScan: Int,
+    /** چهره‌های شناسایی‌شده تا این لحظه (برای نمایش پیشرفت تحلیل افراد). */
+    val faces: Int = 0,
+    /** گروه‌های افرادی که چهره‌هایشان گروه‌بندی شده است. */
+    val people: Int = 0
 )
 
 data class SourceProgressRow(
