@@ -52,6 +52,16 @@
             </intent-filter>
         </service>
 
+        <!-- ادامهٔ خودکار پردازش پس از روشن‌شدن دستگاه (قطع و وصل برق) -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
         <!-- خدمت پیش‌زمینهٔ حالت پردازش: اولویت پیش‌زمینه و حداکثر سهم CPU/حافظه -->
         <service
             android:name=".processing.ProcessingKeeperService"
