@@ -330,6 +330,12 @@ fun ArchiveScreen(
     var showMultiAdd by remember { mutableStateOf(false) }
     val contentFocus = remember { FocusRequester() }
 
+    fun selectSection(target: ArchiveSection) {
+        section = target
+        currentPerson = null
+        currentCollection = null
+    }
+
     fun toggleSelect(entry: MediaEntry) {
         selectedUris = if (entry.uri in selectedUris) selectedUris - entry.uri else selectedUris + entry.uri
     }
@@ -387,10 +393,21 @@ fun ArchiveScreen(
         )
     }
 
-    fun selectSection(target: ArchiveSection) {
-        section = target
-        currentPerson = null
-        currentCollection = null
+    fun startAutoClipForPerson(personId: Long) {
+        clipViewModel.autoClipFromSource(
+            ClipSource.search(SearchCriteria(personId = personId))
+        )
+        selectSection(ArchiveSection.Clip)
+    }
+
+    fun startAutoClipForMemories(year: Int) {
+        clipViewModel.autoClipFromSource(ClipSource.memories(year))
+        selectSection(ArchiveSection.Clip)
+    }
+
+    fun openClipFromSearch() {
+        clipViewModel.useSource(ClipSource.search(state.searchCriteria))
+        selectSection(ArchiveSection.Clip)
     }
 
     fun navigateToSection(target: String) {

@@ -16,6 +16,7 @@ import com.smartarchive.tv.data.ClipItem
 import com.smartarchive.tv.data.ClipJobRow
 import com.smartarchive.tv.data.ClipSource
 import com.smartarchive.tv.data.ClipTransition
+import com.smartarchive.tv.data.MediaPage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -132,7 +133,7 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
         var guard = 0
         while (guard < 12 && collected.size < 500) {
             guard++
-            val page = when (source.kind) {
+            val page: MediaPage = when (source.kind) {
                 "memories" -> database.memoryMediaPage(source.memoryYear ?: 0, offset)
                 "place" -> database.placeMediaPage(source.placeId ?: 0, offset)
                 else -> database.slideshowPage(
@@ -140,7 +141,7 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
                     offset = offset,
                     limit = 200,
                     randomOrder = false
-                )
+                ).let { MediaPage(it.entries, offset + it.entries.size < it.totalCount) }
             }
             collected.addAll(page.entries)
             if (!page.hasMore) break
@@ -188,7 +189,7 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
     fun moveItem(mediaUri: String, delta: Int) {
         _state.update { state ->
             val index = state.items.indexOfFirst { it.mediaUri == mediaUri }
-            if (index < 0) return@state state
+            if (index < 0) return@update state
             val target = (index + delta).coerceIn(0, state.items.size - 1)
             val mutable = state.items.toMutableList()
             val item = mutable.removeAt(index)
@@ -340,7 +341,7 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
     fun moveCutBoundary(cutIndex: Int, deltaBeats: Int) {
         _state.update { state ->
             val cuts = state.cuts.toMutableList()
-            if (cutIndex !in cuts.indices || cutIndex == 0) return@state state
+            if (cutIndex !in cuts.indices || cutIndex == 0) return@update state
             val beatGap = state.beat?.let { if (it.bpm > 0) 60_000f / it.bpm else 500f } ?: 500f
             val shift = (deltaBeats * beatGap).toLong()
             val previous = cuts[cutIndex - 1]
