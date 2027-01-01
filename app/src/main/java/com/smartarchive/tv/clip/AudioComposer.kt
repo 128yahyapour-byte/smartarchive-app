@@ -222,6 +222,7 @@ private class PcmStreamSource(
     private val contextRef: Context,
     private val uriRef: Uri
 ) : AutoCloseable {
+    private val sampleRate = ClipRenderer.AUDIO_SAMPLE_RATE
     private var extractor: MediaExtractor? = null
     private var decoder: MediaCodec? = null
     private var format: MediaFormat? = null
@@ -242,7 +243,7 @@ private class PcmStreamSource(
     private fun open(seekUs: Long) {
         closeDecoder()
         val newExtractor = MediaExtractor()
-        newExtractor.setDataSource(context, uri, null)
+        newExtractor.setDataSource(contextRef, uriRef, null)
         var trackIndex = -1
         var trackFormat: MediaFormat? = null
         for (i in 0 until newExtractor.trackCount) {
@@ -312,7 +313,6 @@ private class PcmStreamSource(
     private fun fillFromQueue(timeUs: Long, out: ShortArray, index: Int): Int {
         val rate = sampleRate
         // نمونهٔ درخواستی باید از queueStartUs شروع شود؛ اگر جلوتر است، صف را جلو ببر
-        var consumed = 0
         val desiredStart = timeUs
         val drop = ((desiredStart - queueStartUs) * rate / 1_000_000L).toInt()
         if (drop > 0) {
@@ -320,15 +320,25 @@ private class PcmStreamSource(
             queueStartUs += drop * 1_000_000L / rate
         }
         var filled = 0
+        var decodeAttempts = 0
         while (filled < out.size - index) {
             if (queue.isEmpty()) {
-                if (!decodeMore() || (finished && queue.isEmpty())) {
+                if (finished) {
                     for (i in index + filled until out.size) out[i] = 0
                     filled = out.size - index
                     break
                 }
+                decodeAttempts++
+                if (decodeAttempts > 120) {
+                    // رمزگشا نمونه تولید نمی‌کند: بقیهٔ این تکه سکوت شود تا حلقه گیر نکند
+                    for (i in index + filled until out.size) out[i] = 0
+                    filled = out.size - index
+                    break
+                }
+                if (!decodeMore()) continue
                 continue
             }
+            decodeAttempts = 0
             out[index + filled] = queue.removeFirst()
             filled++
         }
