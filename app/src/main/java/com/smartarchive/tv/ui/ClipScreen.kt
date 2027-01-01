@@ -154,7 +154,8 @@ fun ClipSectionView(
                         ClipItemCard(
                             item = item,
                             onRemove = { clip.removeItem(item.mediaUri) },
-                            onMove = { delta -> clip.moveItem(item.mediaUri, delta) }
+                            onMove = { delta -> clip.moveItem(item.mediaUri, delta) },
+                            onTrim = { deltaStart, deltaEnd -> clip.trimItem(item.mediaUri, deltaStart, deltaEnd) }
                         )
                     }
                 }
@@ -532,7 +533,12 @@ private fun CaptionField(label: String, value: String, onValue: (String) -> Unit
 }
 
 @Composable
-private fun ClipItemCard(item: ClipItem, onRemove: () -> Unit, onMove: (Int) -> Unit) {
+private fun ClipItemCard(
+    item: ClipItem,
+    onRemove: () -> Unit,
+    onMove: (Int) -> Unit,
+    onTrim: (Long, Long) -> Unit = { _, _ -> }
+) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val shape = RoundedCornerShape(14.dp)
@@ -570,6 +576,22 @@ private fun ClipItemCard(item: ClipItem, onRemove: () -> Unit, onMove: (Int) -> 
             TvButton(text = "←", onClick = { onMove(1) }, style = TvButtonStyle.Ghost, dense = true, modifier = Modifier.width(40.dp))
             TvButton(text = "→", onClick = { onMove(-1) }, style = TvButtonStyle.Ghost, dense = true, modifier = Modifier.width(40.dp))
             TvButton(text = "حذف", onClick = onRemove, style = TvButtonStyle.Danger, dense = true)
+        }
+        if (item.isVideo) {
+            val trimLabel = if (item.shotLengthMs > 0) {
+                "بازه: ${item.trimStartMs / 1000L} تا ${if (item.trimEndMs > 0) item.trimEndMs / 1000L else item.durationMs / 1000L} ثانیه"
+            } else {
+                "بازه: کل ویدیو"
+            }
+            Text(trimLabel, color = AppMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TvButton(text = "شروع−", onClick = { onTrim(-1000L, 0L) }, style = TvButtonStyle.Ghost, dense = true, modifier = Modifier.weight(1f))
+                TvButton(text = "شروع+", onClick = { onTrim(1000L, 0L) }, style = TvButtonStyle.Ghost, dense = true, modifier = Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TvButton(text = "پایان−", onClick = { onTrim(0L, -1000L) }, style = TvButtonStyle.Ghost, dense = true, modifier = Modifier.weight(1f))
+                TvButton(text = "پایان+", onClick = { onTrim(0L, 1000L) }, style = TvButtonStyle.Ghost, dense = true, modifier = Modifier.weight(1f))
+            }
         }
     }
 }

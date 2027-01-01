@@ -186,6 +186,31 @@ class ClipViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** تنظیم بازهٔ برش یک ویدیو با کنترل تلویزیون (ثانیه به ثانیه). */
+    fun trimItem(mediaUri: String, deltaStartMs: Long, deltaEndMs: Long) {
+        _state.update { state ->
+            state.copy(
+                items = state.items.map { item ->
+                    if (item.mediaUri != mediaUri || !item.isVideo) {
+                        item
+                    } else {
+                        val duration = if (item.durationMs > 0) item.durationMs else 0L
+                        val start = (item.trimStartMs + deltaStartMs).coerceIn(0L, (duration - 1000L).coerceAtLeast(0L))
+                        val end = (item.trimEndMs + deltaEndMs).coerceAtLeast(start + 1000L)
+                        item.copy(
+                            trimStartMs = start,
+                            trimEndMs = if (duration > 0) end.coerceAtMost(duration) else end
+                        )
+                    }
+                }
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            rebuildPlan()
+            saveDraft()
+        }
+    }
+
     fun moveItem(mediaUri: String, delta: Int) {
         _state.update { state ->
             val index = state.items.indexOfFirst { it.mediaUri == mediaUri }
