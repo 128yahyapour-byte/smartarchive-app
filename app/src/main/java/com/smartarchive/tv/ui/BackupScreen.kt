@@ -183,7 +183,7 @@ fun BackupView(
                     onClearSelection()
                     selectedUris = emptySet()
                 },
-                enabled = selectedUris.isNotEmpty()
+                enabled = selectedUris.isNotEmpty() && !backup.isActive
             ) {
                 Text("پاک‌کردن انتخاب")
             }
@@ -219,6 +219,7 @@ fun BackupView(
                     BackupSelectionCard(
                         entry = entry,
                         selected = entry.uri in selectedUris,
+                        enabled = !backup.isActive,
                         onClick = {
                             selectedUris = if (entry.uri in selectedUris) {
                                 selectedUris - entry.uri
@@ -359,11 +360,13 @@ private fun BackupStatusCard(backup: BackupState) {
 private fun BackupSelectionCard(
     entry: MediaEntry,
     selected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    enabled: Boolean = true
 ) {
     var focused by remember { mutableStateOf(false) }
     Card(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier
             .fillMaxWidth()
             .height(140.dp)

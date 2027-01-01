@@ -119,30 +119,53 @@ class ArchiveWorker(
             }
 
             // ۳) صحنه‌های ویدیو و مشابه‌ها در زمان باقی‌مانده.
-            if (!isStopped && database.heavyProcessingEnabled() &&
-                System.nanoTime() < overallDeadline &&
-                !database.isVideoSceneProcessingPaused() && database.nextVideoSceneTask() != null
+            val sceneDeadline = minOf(overallDeadline, System.nanoTime() + SCENE_SLICE_NS)
+            while (!isStopped && database.heavyProcessingEnabled() &&
+                System.nanoTime() < sceneDeadline && !database.isVideoSceneProcessingPaused()
             ) {
-                analysisStep = true
                 if (VideoSceneIndexer.isThermallySevere(applicationContext)) {
                     deferForThermal = true
-                } else {
-                    database.nextVideoSceneTask()?.let { task ->
-                        VideoSceneIndexer(applicationContext, database).processBatch(task)
+                    break
+                }
+                val task = database.nextVideoSceneTask() ?: break
+                analysisStep = true
+                try {
+                    VideoSceneIndexer(applicationContext, database).processBatch(task)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: SecurityException) {
+                    runCatching { database.markVideoScenesFailed(task.videoUri, error.message ?: "دسترسی به ویدیو ممکن نشد") }
+                }
+                if (VideoSceneIndexer.isThermallySevere(applicationContext)) {
+                    deferForThermal = true
+                    break
+                }
+            }
+            val similarityIndexer = SimilarityIndexer(applicationContext, database)
+            while (!isStopped && database.heavyProcessingEnabled() && System.nanoTime() < overallDeadline) {
+                val task = database.nextSimilarityMediaTask() ?: break
+                analysisStep = true
+                try {
+                    similarityIndexer.processMedia(task)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: SecurityException) {
+                    runCatching {
+                        database.markSimilarityMediaFailed(task.mediaUri, error.message ?: "دسترسی به فایل ممکن نشد")
                     }
-                    deferForThermal = VideoSceneIndexer.isThermallySevere(applicationContext)
                 }
             }
-            if (!isStopped && database.heavyProcessingEnabled() && System.nanoTime() < overallDeadline) {
-                database.nextSimilarityMediaTask()?.let { task ->
-                    analysisStep = true
-                    SimilarityIndexer(applicationContext, database).processMedia(task)
-                }
-            }
-            if (!isStopped && database.heavyProcessingEnabled() && System.nanoTime() < overallDeadline) {
-                database.nextSimilaritySceneTask()?.let { task ->
-                    analysisStep = true
-                    SimilarityIndexer(applicationContext, database).processScene(task)
+            while (!isStopped && database.heavyProcessingEnabled() && System.nanoTime() < overallDeadline) {
+                val task = database.nextSimilaritySceneTask() ?: break
+                analysisStep = true
+                try {
+                    similarityIndexer.processScene(task)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: SecurityException) {
+                    runCatching {
+                        database.markVideoSceneSimilarityFailed(task.sceneId, error.message ?: "دسترسی به تصویر صحنه ممکن نشد")
+                    }
                 }
             }
 
@@ -205,6 +228,7 @@ class ArchiveWorker(
         /** سقف زمان هر گردش کارگر؛ کمتر از محدودیت ۱۰ دقیقه‌ای WorkManager. */
         private const val WORK_BUDGET_NS = 5L * 60L * 1_000_000_000L
         private const val SCAN_SLICE_NS = 60L * 1_000_000_000L
+        private const val SCENE_SLICE_NS = 90L * 1_000_000_000L
         private const val MAX_CONSECUTIVE_IO_FAILURES = 30
     }
 }

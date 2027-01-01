@@ -26,6 +26,7 @@ object AutoBackupScheduler {
 
     fun cancel(context: Context) {
         WorkManager.getInstance(context.applicationContext).cancelUniqueWork(PERIODIC_WORK_NAME)
+        WorkManager.getInstance(context.applicationContext).cancelUniqueWork(FOLLOWUP_WORK_NAME)
     }
 
     fun enqueueNextBatch(context: Context) {

@@ -106,6 +106,9 @@ fun PlacesView(
         val page = loadPlaces(0)
         places = page.places
         placesHasMore = page.hasMore
+        selectedPlace?.let { current ->
+            page.places.firstOrNull { it.id == current.id }?.let { selectedPlace = it }
+        }
     }
     LaunchedEffect(selectedPlace?.id, placeRevision) {
         val placeId = selectedPlace?.id
